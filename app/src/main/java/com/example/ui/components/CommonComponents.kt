@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.sp
 import com.example.data.AccessStatus
 import com.example.data.AppLanguage
 import com.example.data.AppSettings
+import com.example.data.LocalStrings
 import com.example.data.LocalizationManager
 import com.example.ui.theme.ChampagneGold
 import com.example.ui.theme.ChampagneGoldBright
@@ -119,6 +120,7 @@ fun TrialCountdownBanner(
     onUpgradeClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val s = LocalStrings.current
     val urgent = days == 0
     val accent = if (urgent) CrimsonAlert else ChampagneGoldBright
     val bgBrush = if (urgent) {
@@ -156,19 +158,19 @@ fun TrialCountdownBanner(
             ) {
                 Icon(
                     imageVector = Icons.Filled.Timer,
-                    contentDescription = "Free trial countdown",
+                    contentDescription = s.trialCountdownTitle,
                     tint = accent,
                     modifier = Modifier.size(18.dp)
                 )
                 Column {
                     Text(
-                        text = if (urgent) "FREE TRIAL ENDING SOON" else "7-DAY FREE TRIAL COUNTDOWN",
+                        text = if (urgent) s.trialEndingSoonTitle else s.trialCountdownTitle,
                         style = MaterialTheme.typography.labelMedium,
                         color = accent,
                         fontSize = 10.sp
                     )
                     Text(
-                        text = "Counting from install ($installedDateLabel) • Limitless access active",
+                        text = String.format(s.trialCountingFrom, installedDateLabel),
                         style = MaterialTheme.typography.labelSmall,
                         color = ParchmentMuted,
                         fontSize = 10.sp
@@ -183,7 +185,7 @@ fun TrialCountdownBanner(
                         .height(48.dp)
                         .testTag("trial_countdown_upgrade_button")
                 ) {
-                    Text("Plans", color = accent, style = MaterialTheme.typography.labelMedium)
+                    Text(s.premium, color = accent, style = MaterialTheme.typography.labelMedium)
                 }
             }
         }
@@ -192,10 +194,10 @@ fun TrialCountdownBanner(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            CountdownUnitTile(value = days.toString(), label = "DAYS", accent = accent, modifier = Modifier.weight(1f))
-            CountdownUnitTile(value = String.format(java.util.Locale.US, "%02d", hours), label = "HRS", accent = accent, modifier = Modifier.weight(1f))
-            CountdownUnitTile(value = String.format(java.util.Locale.US, "%02d", minutes), label = "MIN", accent = accent, modifier = Modifier.weight(1f))
-            CountdownUnitTile(value = String.format(java.util.Locale.US, "%02d", seconds), label = "SEC", accent = StudioTeal, modifier = Modifier.weight(1f))
+            CountdownUnitTile(value = days.toString(), label = s.daysLabel, accent = accent, modifier = Modifier.weight(1f))
+            CountdownUnitTile(value = String.format(java.util.Locale.US, "%02d", hours), label = s.hoursLabel, accent = accent, modifier = Modifier.weight(1f))
+            CountdownUnitTile(value = String.format(java.util.Locale.US, "%02d", minutes), label = s.minutesLabel, accent = accent, modifier = Modifier.weight(1f))
+            CountdownUnitTile(value = String.format(java.util.Locale.US, "%02d", seconds), label = s.secondsLabel, accent = StudioTeal, modifier = Modifier.weight(1f))
         }
     }
 }
@@ -287,6 +289,7 @@ fun AutoBonusOfferBanner(
                 color = IvoryText
             )
         }
+        val s = LocalStrings.current
         Button(
             onClick = { onClaimCode(settings.autoBonusCode) },
             colors = ButtonDefaults.buttonColors(
@@ -298,7 +301,7 @@ fun AutoBonusOfferBanner(
                 .height(48.dp)
                 .testTag("claim_auto_bonus_button")
         ) {
-            Text("Claim", style = MaterialTheme.typography.labelLarge)
+            Text(s.claimLabel, style = MaterialTheme.typography.labelLarge)
         }
     }
 }
@@ -340,6 +343,7 @@ fun ExportActionTile(
                 modifier = Modifier.size(20.dp)
             )
         }
+        val s = LocalStrings.current
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
@@ -347,13 +351,13 @@ fun ExportActionTile(
                 color = IvoryText
             )
             Text(
-                text = if (locked) "Premium required to download" else subtitle,
+                text = if (locked) s.premiumRequiredToDownload else subtitle,
                 style = MaterialTheme.typography.bodyMedium,
                 color = if (locked) CrimsonAlert else ParchmentMuted
             )
         }
         Text(
-            text = if (locked) "UNLOCK" else "EXPORT",
+            text = if (locked) s.unlockLabel else s.exportLabel,
             style = MaterialTheme.typography.labelMedium,
             color = if (locked) CrimsonAlert else accent
         )
@@ -388,24 +392,25 @@ fun GlobalLanguagePickerSheet(
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 24.dp)
         ) {
+            val s = LocalStrings.current
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Global Languages (${LocalizationManager.globalLanguages.size})",
+                    text = "${s.globalLanguagesTitle} (${LocalizationManager.globalLanguages.size})",
                     style = MaterialTheme.typography.headlineMedium,
                     color = IvoryText
                 )
                 IconButton(onClick = onDismiss) {
-                    Icon(Icons.Filled.Close, contentDescription = "Close language picker", tint = ParchmentMuted)
+                    Icon(Icons.Filled.Close, contentDescription = s.closeLabel, tint = ParchmentMuted)
                 }
             }
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = { Text("Search any language…") },
+                placeholder = { Text(s.searchLanguageHint) },
                 leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                 singleLine = true,
                 modifier = Modifier

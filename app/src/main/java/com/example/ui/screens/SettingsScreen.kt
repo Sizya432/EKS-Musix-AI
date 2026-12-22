@@ -141,9 +141,9 @@ fun SettingsScreen(
             ) {
                 Icon(Icons.Filled.Share, contentDescription = null, tint = ChampagneGoldBright)
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Share EKS Music APK", style = MaterialTheme.typography.titleLarge, color = IvoryText)
+                    Text(strings.shareAppTitle, style = MaterialTheme.typography.titleLarge, color = IvoryText)
                     Text(
-                        "Send the download link directly to WhatsApp, Telegram, Facebook, X, or any app.",
+                        strings.shareAppSubtitle,
                         style = MaterialTheme.typography.bodyMedium,
                         color = ParchmentMuted
                     )
@@ -208,7 +208,7 @@ fun SettingsScreen(
             ) {
                 Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("Share to Social Media & Apps", style = MaterialTheme.typography.labelLarge)
+                Text(strings.shareToSocialBtn, style = MaterialTheme.typography.labelLarge)
             }
 
             Row(
@@ -242,7 +242,7 @@ fun SettingsScreen(
                         clipboard.setText(AnnotatedString(buildShareBody(settings)))
                         viewModel.showToast("Share message & link copied!")
                     },
-                    label = { Text("Copy Post", style = MaterialTheme.typography.labelSmall) },
+                    label = { Text(strings.copyPostBtn, style = MaterialTheme.typography.labelSmall) },
                     leadingIcon = { Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp)) },
                     colors = AssistChipDefaults.assistChipColors(
                         containerColor = ObsidianSurfaceHigh,
@@ -291,8 +291,8 @@ fun SettingsScreen(
         ) {
             Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = ChampagneGoldBright)
             Column(modifier = Modifier.weight(1f)) {
-                Text("Preview EKS Logo Pop-Up", style = MaterialTheme.typography.titleMedium, color = IvoryText)
-                Text("View the official EKS Music startup logo pop-up", style = MaterialTheme.typography.bodyMedium, color = ParchmentMuted)
+                Text(strings.previewLogoTitle, style = MaterialTheme.typography.titleMedium, color = IvoryText)
+                Text(strings.previewLogoSubtitle, style = MaterialTheme.typography.bodyMedium, color = ParchmentMuted)
             }
             com.example.ui.components.EksCrestLogo(size = 34.dp)
         }
@@ -310,7 +310,7 @@ fun SettingsScreen(
             ) {
                 Icon(Icons.Filled.AdminPanelSettings, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
-                Text("Open Administration Console", style = MaterialTheme.typography.labelLarge)
+                Text(strings.openAdminConsole, style = MaterialTheme.typography.labelLarge)
             }
         }
 
@@ -329,7 +329,7 @@ fun SettingsScreen(
         ) {
             Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, tint = CrimsonAlert)
             Spacer(Modifier.width(8.dp))
-            Text("Sign Out", color = CrimsonAlert)
+            Text(strings.signOut, color = CrimsonAlert)
         }
     }
 

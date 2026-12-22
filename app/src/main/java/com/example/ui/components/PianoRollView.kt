@@ -51,6 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.audio.PianoSynthEngine
+import com.example.data.LocalStrings
 import com.example.data.NoteEvent
 import com.example.data.isBlackKey
 import com.example.data.midiToNoteName
@@ -98,6 +99,7 @@ fun BottomPianoRollDock(
     onLiveScoreToggle: (() -> Unit)? = null,
     onExportVideoClick: (() -> Unit)? = null
 ) {
+    val s = LocalStrings.current
     var zoomed by remember { mutableStateOf(false) }
     var lastTappedNote by remember { mutableStateOf<String?>(null) }
     val scrollState = rememberScrollState()
@@ -141,13 +143,13 @@ fun BottomPianoRollDock(
                 ) {
                     Icon(
                         imageVector = if (isPlaying) Icons.Filled.Stop else Icons.Filled.PlayArrow,
-                        contentDescription = if (isPlaying) "Stop playback" else "Play piano roll",
+                        contentDescription = if (isPlaying) s.stop else s.play,
                         tint = ChampagneGoldBright
                     )
                 }
                 Column {
                     Text(
-                        text = if (previewOnly) "88-KEY ROLL • ${previewLimitSeconds}s PREVIEW" else "88-KEY FULL PIANO ROLL",
+                        text = if (previewOnly) String.format(s.previewPianoRollTitle, previewLimitSeconds) else s.fullPianoRollTitle,
                         style = MaterialTheme.typography.labelMedium,
                         color = ChampagneGold,
                         fontSize = 10.sp

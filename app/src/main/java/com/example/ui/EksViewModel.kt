@@ -8,6 +8,7 @@ import android.util.Log
 import androidx.core.content.FileProvider
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.audio.DeviceMediaSaver
 import com.example.audio.LessonVideoExporter
 import com.example.audio.MidiExporter
 import com.example.audio.PianoRollVideoExporter
@@ -35,6 +36,8 @@ import com.example.data.TranscriptionRecord
 import com.example.data.UserProfile
 import com.example.data.computeAccessStatus
 import com.example.data.discountedPrice
+import com.example.data.meterSubdivisionLabel
+import com.example.data.normalizeTimeSignature
 import com.example.data.parseSafeHttpUrl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -80,7 +83,9 @@ class EksViewModel(
     private val aiRepository: AiMusicRepository,
     val currentUserId: String,
     val userEmail: String?,
-    val appInstallTimeMs: Long = System.currentTimeMillis()
+    val appInstallTimeMs: Long = System.currentTimeMillis(),
+    initialLanguageCode: String = "en",
+    private val onLanguagePersisted: (String) -> Unit = {}
 ) : ViewModel() {
 
     val isAdmin: Boolean = userEmail.equals(BOOTSTRAPPED_ADMIN_EMAIL, ignoreCase = true)
@@ -88,7 +93,7 @@ class EksViewModel(
     private val _activeTab = MutableStateFlow(MusicTab.STUDIO)
     val activeTab: StateFlow<MusicTab> = _activeTab.asStateFlow()
 
-    private val _selectedLanguageCode = MutableStateFlow("en")
+    private val _selectedLanguageCode = MutableStateFlow(initialLanguageCode.ifBlank { "en" })
     val selectedLanguageCode: StateFlow<String> = _selectedLanguageCode.asStateFlow()
 
     private val _toastMessage = MutableStateFlow<String?>(null)
@@ -220,12 +225,17 @@ class EksViewModel(
     private var cachedAdminLock: AdminSecurityLock? = null
     private var adminLockLoaded = false
 
+    private var userExplicitlyPickedLanguage = initialLanguageCode.isNotBlank() && initialLanguageCode != "en"
+
     init {
         viewModelScope.launch {
             repository.ensureUserProfile(installTimeMs = appInstallTimeMs)
                 .onSuccess { prof ->
-                    if (prof.preferredLanguageCode.isNotBlank()) {
+                    if (userExplicitlyPickedLanguage && prof.preferredLanguageCode != _selectedLanguageCode.value) {
+                        repository.updatePreferredLanguage(_selectedLanguageCode.value)
+                    } else if (!userExplicitlyPickedLanguage && prof.preferredLanguageCode.isNotBlank()) {
                         _selectedLanguageCode.value = prof.preferredLanguageCode
+                        onLanguagePersisted(prof.preferredLanguageCode)
                     }
                 }
                 .onFailure { e ->
@@ -234,8 +244,9 @@ class EksViewModel(
         }
         viewModelScope.launch {
             userProfile.collect { prof ->
-                if (prof != null && prof.preferredLanguageCode.isNotBlank()) {
+                if (!userExplicitlyPickedLanguage && prof != null && prof.preferredLanguageCode.isNotBlank()) {
                     _selectedLanguageCode.value = prof.preferredLanguageCode
+                    onLanguagePersisted(prof.preferredLanguageCode)
                 }
             }
         }
@@ -258,11 +269,14 @@ class EksViewModel(
     }
 
     fun setLanguage(code: String) {
+        userExplicitlyPickedLanguage = true
         _selectedLanguageCode.value = code
+        onLanguagePersisted(code)
+        val strings = LocalizationManager.stringsFor(code)
+        val lang = LocalizationManager.languageByCode(code)
+        showToast(String.format(strings.languageUpdatedToast, lang.nativeName))
         viewModelScope.launch {
             repository.updatePreferredLanguage(code)
-            val lang = LocalizationManager.languageByCode(code)
-            showToast("Language updated to ${lang.nativeName}")
         }
     }
 
@@ -271,6 +285,14 @@ class EksViewModel(
         _activeTranscription.value = record
         _activeTab.value = MusicTab.STUDIO
         showToast("Loaded \"${record.title}\"")
+    }
+
+    fun updateActiveTimeSignature(rawMeter: String) {
+        val normalized = normalizeTimeSignature(rawMeter)
+        val current = _activeTranscription.value
+        if (current.timeSignature == normalized) return
+        _activeTranscription.value = current.copy(timeSignature = normalized)
+        showToast("Score re-barred to $normalized • ${meterSubdivisionLabel(normalized)}")
     }
 
     fun togglePlayback(notes: List<NoteEvent>? = null, bpm: Int? = null, startBeat: Double? = null) {
@@ -327,20 +349,35 @@ class EksViewModel(
         viewModelScope.launch {
             _aiState.value = AiTaskState.Loading("Reading media & preparing AI analysis…")
             try {
-                val (bytes, durationSec) = withContext(Dispatchers.IO) {
-                    val readBytes = context.contentResolver.openInputStream(uri)?.use { stream ->
-                        val maxRead = 14 * 1024 * 1024 + 1
+                try {
+                    context.contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                } catch (_: SecurityException) {
+                    // Not all pickers offer persistable URI grants; ignore safely
+                }
+                val resolvedMime = DeviceMediaSaver.inferMediaMimeType(displayName, mimeType)
+                val (bytes, durationSec, oversized) = withContext(Dispatchers.IO) {
+                    val stream = context.contentResolver.openInputStream(uri)
+                        ?: throw IllegalStateException("Could not open the selected file. Please pick a local audio or video file.")
+                    var tooLarge = false
+                    val readBytes = stream.use { input ->
+                        val maxRead = 14 * 1024 * 1024
                         val out = java.io.ByteArrayOutputStream()
                         val buf = ByteArray(16 * 1024)
                         var total = 0
                         while (true) {
-                            val r = stream.read(buf)
+                            val r = input.read(buf)
                             if (r <= 0) break
                             total += r
-                            if (total > maxRead) break
+                            if (total > maxRead) {
+                                tooLarge = true
+                                break
+                            }
                             out.write(buf, 0, r)
                         }
-                        if (total <= 14 * 1024 * 1024) out.toByteArray() else null
+                        if (!tooLarge) out.toByteArray() else null
                     }
                     val probedDuration = try {
                         val retriever = MediaMetadataRetriever()
@@ -354,13 +391,18 @@ class EksViewModel(
                     } catch (_: Exception) {
                         null
                     }
-                    readBytes to probedDuration
+                    Triple(readBytes, probedDuration, tooLarge)
+                }
+                if (!oversized && (bytes == null || bytes.isEmpty())) {
+                    _aiState.value = AiTaskState.Error("The selected file appears to be empty or unreadable.")
+                    return@launch
                 }
                 val access = accessStatus.value
                 val limitSec = if (access.hasFullAccess) null else access.previewLimitSeconds
                 val langName = LocalizationManager.languageByCode(_selectedLanguageCode.value).name
                 _aiState.value = AiTaskState.Loading(
-                    if (limitSec != null) "Transcribing first ${limitSec}s preview (trial ended — upgrade for limitless transcription)…"
+                    if (oversized) "Large file detected (>14 MB) — analyzing metadata & structure…"
+                    else if (limitSec != null) "Transcribing first ${limitSec}s preview (trial ended — upgrade for limitless transcription)…"
                     else {
                         val durLabel = durationSec?.let { " (${it.toInt()}s)" }.orEmpty()
                         "Limitless full-length transcription$durLabel in progress…"
@@ -371,7 +413,7 @@ class EksViewModel(
                     sourceLabel = displayName,
                     sourceType = "local",
                     mediaBytes = bytes,
-                    mimeType = mimeType,
+                    mimeType = resolvedMime,
                     userNotes = userNotes,
                     languageName = langName,
                     maxSecondsLimit = limitSec,
@@ -463,38 +505,96 @@ class EksViewModel(
         }
     }
 
-    fun exportWav(notes: List<NoteEvent>? = null, bpm: Int? = null, title: String? = null) {
+    private suspend fun saveOrEmitExport(
+        context: Context?,
+        fileName: String,
+        mimeType: String,
+        bytes: ByteArray
+    ) {
+        if (bytes.isEmpty()) {
+            showToast("Export failed: generated file was empty.")
+            return
+        }
+        if (context != null) {
+            val saveRes = withContext(Dispatchers.IO) {
+                DeviceMediaSaver.saveBytesToDownloads(context, fileName, mimeType, bytes)
+            }
+            val savedPath = saveRes.getOrNull()
+            if (savedPath != null) {
+                showToast("Saved to device: $savedPath")
+                return
+            }
+            saveRes.exceptionOrNull()?.let { err ->
+                Log.w(TAG, "Direct Downloads save failed for $fileName, falling back to document picker", err)
+            }
+        }
+        _pendingExport.emit(PendingExport(fileName, mimeType, bytes))
+    }
+
+    fun exportWav(
+        context: Context? = null,
+        notes: List<NoteEvent>? = null,
+        bpm: Int? = null,
+        title: String? = null
+    ) {
         if (!requireDownloadAccess()) return
         val rec = _activeTranscription.value
-        val safeTitle = (title ?: rec.title).replace(Regex("[^a-zA-Z0-9_-]"), "_").take(36)
+        val targetNotes = notes ?: rec.noteEvents()
+        if (targetNotes.isEmpty()) {
+            showToast("No notes available to export.")
+            return
+        }
+        val safeTitle = (title ?: rec.title).replace(Regex("[^a-zA-Z0-9_-]"), "_").take(36).ifBlank { "EKS_Audio" }
         viewModelScope.launch {
             showToast("Synthesizing piano-roll WAV audio…")
-            val bytes = withContext(Dispatchers.Default) {
-                WavExporter.exportPianoRollWav(notes ?: rec.noteEvents(), bpm ?: rec.tempoBpm.toInt())
+            try {
+                val bytes = withContext(Dispatchers.Default) {
+                    WavExporter.exportPianoRollWav(targetNotes, bpm ?: rec.tempoBpm.toInt())
+                }
+                saveOrEmitExport(context, "${safeTitle}_piano_only.wav", "audio/wav", bytes)
+            } catch (e: Exception) {
+                Log.e(TAG, "WAV export failed", e)
+                showToast("WAV export failed: ${e.localizedMessage ?: "Try again"}")
             }
-            _pendingExport.emit(PendingExport("${safeTitle}_piano_only.wav", "audio/wav", bytes))
         }
     }
 
-    fun exportMidi(notes: List<NoteEvent>? = null, bpm: Int? = null, timeSig: String? = null, title: String? = null) {
+    fun exportMidi(
+        context: Context? = null,
+        notes: List<NoteEvent>? = null,
+        bpm: Int? = null,
+        timeSig: String? = null,
+        title: String? = null
+    ) {
         if (!requireDownloadAccess()) return
         val rec = _activeTranscription.value
+        val targetNotes = notes ?: rec.noteEvents()
+        if (targetNotes.isEmpty()) {
+            showToast("No notes available to export.")
+            return
+        }
         val t = title ?: rec.title
-        val safeTitle = t.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(36)
+        val safeTitle = t.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(36).ifBlank { "EKS_Midi" }
         viewModelScope.launch {
-            val bytes = withContext(Dispatchers.Default) {
-                MidiExporter.exportToBytes(
-                    notes = notes ?: rec.noteEvents(),
-                    tempoBpm = bpm ?: rec.tempoBpm.toInt(),
-                    timeSignature = timeSig ?: rec.timeSignature,
-                    title = t
-                )
+            try {
+                val bytes = withContext(Dispatchers.Default) {
+                    MidiExporter.exportToBytes(
+                        notes = targetNotes,
+                        tempoBpm = bpm ?: rec.tempoBpm.toInt(),
+                        timeSignature = timeSig ?: rec.timeSignature,
+                        title = t
+                    )
+                }
+                saveOrEmitExport(context, "${safeTitle}.mid", "audio/midi", bytes)
+            } catch (e: Exception) {
+                Log.e(TAG, "MIDI export failed", e)
+                showToast("MIDI export failed: ${e.localizedMessage ?: "Try again"}")
             }
-            _pendingExport.emit(PendingExport("${safeTitle}.mid", "audio/midi", bytes))
         }
     }
 
     fun exportSheetPdf(
+        context: Context? = null,
         title: String? = null,
         subtitle: String? = null,
         keySig: String? = null,
@@ -505,41 +605,60 @@ class EksViewModel(
     ) {
         if (!requireDownloadAccess()) return
         val rec = _activeTranscription.value
+        val targetNotes = notes ?: rec.noteEvents()
         val t = title ?: rec.title
-        val safeTitle = t.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(36)
+        val safeTitle = t.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(36).ifBlank { "EKS_Score" }
         viewModelScope.launch {
             showToast("Engraving Concert Standard PDF sheet…")
-            val bytes = withContext(Dispatchers.Default) {
-                SheetMusicExporter.exportPdfBytes(
-                    title = t,
-                    subtitle = subtitle ?: "EKS Music • ${rec.genre}",
-                    keySignature = keySig ?: rec.keySignature,
-                    timeSignature = timeSig ?: rec.timeSignature,
-                    tempoBpm = bpm ?: rec.tempoBpm.toInt(),
-                    chords = chords ?: rec.chords,
-                    notes = notes ?: rec.noteEvents()
-                )
+            try {
+                val bytes = withContext(Dispatchers.Default) {
+                    SheetMusicExporter.exportPdfBytes(
+                        title = t,
+                        subtitle = subtitle ?: "EKS Music • ${rec.genre}",
+                        keySignature = keySig ?: rec.keySignature,
+                        timeSignature = timeSig ?: rec.timeSignature,
+                        tempoBpm = bpm ?: rec.tempoBpm.toInt(),
+                        chords = chords ?: rec.chords,
+                        notes = targetNotes
+                    )
+                }
+                saveOrEmitExport(context, "${safeTitle}_score.pdf", "application/pdf", bytes)
+            } catch (e: Exception) {
+                Log.e(TAG, "PDF export failed", e)
+                showToast("PDF export failed: ${e.localizedMessage ?: "Try again"}")
             }
-            _pendingExport.emit(PendingExport("${safeTitle}_score.pdf", "application/pdf", bytes))
         }
     }
 
-    fun exportMusicXml(title: String? = null, keySig: String? = null, timeSig: String? = null, bpm: Int? = null, notes: List<NoteEvent>? = null) {
+    fun exportMusicXml(
+        context: Context? = null,
+        title: String? = null,
+        keySig: String? = null,
+        timeSig: String? = null,
+        bpm: Int? = null,
+        notes: List<NoteEvent>? = null
+    ) {
         if (!requireDownloadAccess()) return
         val rec = _activeTranscription.value
+        val targetNotes = notes ?: rec.noteEvents()
         val t = title ?: rec.title
-        val safeTitle = t.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(36)
+        val safeTitle = t.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(36).ifBlank { "EKS_Score" }
         viewModelScope.launch {
-            val bytes = withContext(Dispatchers.Default) {
-                SheetMusicExporter.exportMusicXml(
-                    title = t,
-                    keySignature = keySig ?: rec.keySignature,
-                    timeSignature = timeSig ?: rec.timeSignature,
-                    tempoBpm = bpm ?: rec.tempoBpm.toInt(),
-                    notes = notes ?: rec.noteEvents()
-                )
+            try {
+                val bytes = withContext(Dispatchers.Default) {
+                    SheetMusicExporter.exportMusicXml(
+                        title = t,
+                        keySignature = keySig ?: rec.keySignature,
+                        timeSignature = timeSig ?: rec.timeSignature,
+                        tempoBpm = bpm ?: rec.tempoBpm.toInt(),
+                        notes = targetNotes
+                    )
+                }
+                saveOrEmitExport(context, "${safeTitle}.musicxml", "application/xml", bytes)
+            } catch (e: Exception) {
+                Log.e(TAG, "MusicXML export failed", e)
+                showToast("MusicXML export failed: ${e.localizedMessage ?: "Try again"}")
             }
-            _pendingExport.emit(PendingExport("${safeTitle}.musicxml", "application/vnd.recordare.musicxml+xml", bytes))
         }
     }
 
@@ -586,12 +705,15 @@ class EksViewModel(
         }
     }
 
-    fun exportLessonVideo(context: Context, lesson: AcademyLesson) {
+    fun exportLessonVideo(context: Context, lesson: AcademyLesson, durationSeconds: Int = 120) {
         if (!requireDownloadAccess()) return
+        val clampedSec = durationSeconds.coerceIn(LessonVideoExporter.MIN_LESSON_VIDEO_SECONDS, LessonVideoExporter.MAX_LESSON_VIDEO_SECONDS)
+        val minsLabel = if (clampedSec % 60 == 0) "${clampedSec / 60} min" else "${clampedSec}s"
+        val normalBpm = LessonVideoExporter.normalStudyBpmFor(lesson)
         viewModelScope.launch {
-            showToast("Rendering MP4 lesson video tutorial…")
+            showToast("Rendering $minsLabel lesson video (normal speed $normalBpm BPM + piano sound)…")
             val result = withContext(Dispatchers.Default) {
-                LessonVideoExporter.exportLessonMp4(context, lesson)
+                LessonVideoExporter.exportLessonMp4(context, lesson, clampedSec)
             }
             result.onSuccess { file ->
                 val saveRes = withContext(Dispatchers.IO) {
@@ -622,6 +744,7 @@ class EksViewModel(
                 Log.w(TAG, "MP4 export unavailable on this device encoder; exporting score PDF fallback", err)
                 showToast("Device encoder unavailable — exporting engraved Lesson Sheet PDF instead.")
                 exportSheetPdf(
+                    context = context,
                     title = lesson.title,
                     subtitle = "Academy Lesson • ${lesson.genre} • ${lesson.instrument}",
                     keySig = lesson.keySignature,

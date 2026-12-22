@@ -20,6 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
@@ -56,7 +57,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.NoteEvent
+import com.example.data.beamGroupIndexFor
+import com.example.data.beatsPerMeasureFor
+import com.example.data.measureTickFractionsFor
+import com.example.data.meterSubdivisionLabel
 import com.example.data.midiToNoteName
+import com.example.data.normalizeTimeSignature
 import com.example.data.parseTimeSignature
 import com.example.ui.theme.ChampagneGold
 import com.example.ui.theme.EmeraldLive
@@ -146,11 +152,15 @@ fun SheetMusicPreviewCard(
     isPlaying: Boolean = false,
     onPlayToggle: (() -> Unit)? = null,
     onSeekToBeat: ((Double) -> Unit)? = null,
+    onOpenFullSheet: (() -> Unit)? = null,
     compact: Boolean = false,
     showHeader: Boolean = true
 ) {
-    val (tsNum, tsDen) = remember(timeSignature) { parseTimeSignature(timeSignature) }
-    val beatsPerMeasure = tsNum.toDouble() * (4.0 / tsDen.toDouble())
+    val normalizedSig = remember(timeSignature) { normalizeTimeSignature(timeSignature) }
+    val (tsNum, tsDen) = remember(normalizedSig) { parseTimeSignature(normalizedSig) }
+    val beatsPerMeasure = remember(normalizedSig) { beatsPerMeasureFor(normalizedSig) }
+    val tickFractions = remember(normalizedSig) { measureTickFractionsFor(normalizedSig) }
+    val meterLabel = remember(normalizedSig) { meterSubdivisionLabel(normalizedSig) }
     val maxBeat = remember(notes, beatsPerMeasure) {
         max(beatsPerMeasure * 4.0, (notes.maxOfOrNull { it.startBeat + it.durationBeats } ?: 0.0))
     }
@@ -229,12 +239,19 @@ fun SheetMusicPreviewCard(
                     color = SheetInk
                 )
                 Text(
-                    text = "Auto Meter: $timeSignature  •  Concert Live Score",
+                    text = "Meter $normalizedSig • $measures Bars",
                     fontSize = 10.sp,
                     fontStyle = FontStyle.Italic,
                     color = SheetInkMuted
                 )
             }
+            Text(
+                text = meterLabel,
+                fontSize = 9.5.sp,
+                color = ACTIVE_LH_COLOR,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.padding(bottom = 5.dp)
+            )
         }
 
         // Live Synchronized Playback & Readout Strip
@@ -324,18 +341,35 @@ fun SheetMusicPreviewCard(
                 }
             }
 
-            IconButton(
-                onClick = { autoFollow = !autoFollow },
-                modifier = Modifier
-                    .size(48.dp)
-                    .testTag(if (compact) "mini_score_follow_button" else "live_score_follow_button")
-            ) {
-                Icon(
-                    imageVector = if (autoFollow) Icons.Filled.MyLocation else Icons.Outlined.LocationSearching,
-                    contentDescription = if (autoFollow) "Auto-follow score ON" else "Auto-follow score OFF",
-                    tint = if (autoFollow) PLAYHEAD_COLOR else SheetInkMuted,
-                    modifier = Modifier.size(18.dp)
-                )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (onOpenFullSheet != null) {
+                    IconButton(
+                        onClick = onOpenFullSheet,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag(if (compact) "mini_score_expand_button" else "live_score_expand_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Fullscreen,
+                            contentDescription = "Open full music sheet",
+                            tint = ACTIVE_RH_COLOR,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = { autoFollow = !autoFollow },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag(if (compact) "mini_score_follow_button" else "live_score_follow_button")
+                ) {
+                    Icon(
+                        imageVector = if (autoFollow) Icons.Filled.MyLocation else Icons.Outlined.LocationSearching,
+                        contentDescription = if (autoFollow) "Auto-follow score ON" else "Auto-follow score OFF",
+                        tint = if (autoFollow) PLAYHEAD_COLOR else SheetInkMuted,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
 
@@ -493,9 +527,9 @@ fun SheetMusicPreviewCard(
                             nc.drawText(chord, mx + (if (compact) 16f else 22f), trebleTop - (if (compact) 6f else 10f), chordPaint)
                         }
 
-                        // Subtle beat ruler ticks inside each measure
-                        for (b in 1 until max(1, tsNum)) {
-                            val bx = mx + (b.toFloat() / tsNum.toFloat()) * actualMeasureW
+                        // Subtle beat ruler ticks strictly matching the detected time signature
+                        for (frac in tickFractions) {
+                            val bx = mx + frac.toFloat() * actualMeasureW
                             drawLine(
                                 color = Color(0x285A5F6E),
                                 start = Offset(bx, trebleTop),
@@ -606,10 +640,10 @@ fun SheetMusicPreviewCard(
                             }
                         }
 
-                        // Group beamable notes by staff & beat pair so eighth/sixteenth notes beam smoothly
+                        // Group beamable notes strictly according to the detected time signature's beat groups
                         val beamGroups = positioned
                             .filter { it.isBeamable && !it.isWhole }
-                            .groupBy { it.isTreble to floor((it.note.startBeat - mStartBeat) / 2.0).toInt() }
+                            .groupBy { it.isTreble to beamGroupIndexFor((it.note.startBeat - mStartBeat).coerceAtLeast(0.0), normalizedSig) }
 
                         // Track accidental stagger per staff onset
                         val accOffsetMap = mutableMapOf<Pair<Boolean, Int>, Int>()

@@ -1,5 +1,8 @@
 package com.example
 
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -48,6 +51,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,10 +66,14 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.AiMusicRepository
 import com.example.data.EksRepository
+import com.example.data.LocalStrings
 import com.example.data.LocalizationManager
 import com.example.data.MusicTab
 import com.example.data.configureAppCheck
 import com.example.data.getAppFirstInstallTimeMs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.example.ui.EksViewModel
 import com.example.ui.PendingExport
 import com.example.ui.components.AccessStatusPill
@@ -109,8 +117,12 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun EksAppRoot() {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("eks_prefs", Context.MODE_PRIVATE) }
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
-    var preAuthLanguage by remember { mutableStateOf("en") }
+    var preAuthLanguage by remember {
+        mutableStateOf(prefs.getString("preferred_language", "en") ?: "en")
+    }
     var showSplashPopup by remember { mutableStateOf(true) }
 
     DisposableEffect(Unit) {
@@ -122,14 +134,19 @@ private fun EksAppRoot() {
     }
 
     val preAuthLangInfo = LocalizationManager.languageByCode(preAuthLanguage)
+    val preAuthStrings = LocalizationManager.stringsFor(preAuthLanguage)
     CompositionLocalProvider(
-        LocalLayoutDirection provides if (preAuthLangInfo.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+        LocalLayoutDirection provides if (preAuthLangInfo.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr,
+        LocalStrings provides preAuthStrings
     ) {
         val user = currentUser
         if (user == null) {
             AuthHomeScreen(
                 languageCode = preAuthLanguage,
-                onLanguageChange = { preAuthLanguage = it },
+                onLanguageChange = { code ->
+                    preAuthLanguage = code
+                    prefs.edit().putString("preferred_language", code).apply()
+                },
                 onAuthSuccess = { currentUser = Firebase.auth.currentUser }
             )
         } else {
@@ -146,7 +163,12 @@ private fun EksAppRoot() {
                                 aiRepository = AiMusicRepository(),
                                 currentUserId = user.uid,
                                 userEmail = user.email,
-                                appInstallTimeMs = getAppFirstInstallTimeMs(app)
+                                appInstallTimeMs = getAppFirstInstallTimeMs(app),
+                                initialLanguageCode = preAuthLanguage,
+                                onLanguagePersisted = { code ->
+                                    preAuthLanguage = code
+                                    prefs.edit().putString("preferred_language", code).apply()
+                                }
                             )
                         }
                     }
@@ -182,23 +204,36 @@ private fun EksAuthenticatedShell(
     val langInfo = LocalizationManager.languageByCode(langCode)
     val strings = LocalizationManager.stringsFor(langCode)
     val snackbarHostState = remember { SnackbarHostState() }
+    val ioScope = rememberCoroutineScope()
 
-    // SAF file saver for real WAV / MIDI / PDF / MusicXML downloads
+    // SAF document saver fallback (API 24–28 or when MediaStore isn't available)
     var pendingFile by remember { mutableStateOf<PendingExport?>(null) }
     val saveLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("*/*")
-    ) { uri ->
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
         val file = pendingFile
         pendingFile = null
-        if (uri != null && file != null) {
-            try {
-                context.contentResolver.openOutputStream(uri)?.use { out ->
-                    out.write(file.bytes)
-                    out.flush()
+        val uri = result.data?.data
+        if (result.resultCode == Activity.RESULT_OK && uri != null && file != null) {
+            ioScope.launch {
+                val saveErr = withContext(Dispatchers.IO) {
+                    try {
+                        val out = context.contentResolver.openOutputStream(uri)
+                            ?: return@withContext "Unable to open destination file."
+                        out.use {
+                            it.write(file.bytes)
+                            it.flush()
+                        }
+                        null
+                    } catch (e: Exception) {
+                        e.localizedMessage ?: "Write error"
+                    }
                 }
-                viewModel.showToast("Saved ${file.fileName}!")
-            } catch (e: Exception) {
-                viewModel.showToast("Save failed: ${e.localizedMessage}")
+                if (saveErr == null) {
+                    viewModel.showToast("Saved ${file.fileName}!")
+                } else {
+                    viewModel.showToast("Save failed: $saveErr")
+                }
             }
         }
     }
@@ -206,7 +241,17 @@ private fun EksAuthenticatedShell(
     LaunchedEffect(Unit) {
         viewModel.pendingExport.collect { exp ->
             pendingFile = exp
-            saveLauncher.launch(exp.fileName)
+            val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = exp.mimeType
+                putExtra(Intent.EXTRA_TITLE, exp.fileName)
+            }
+            try {
+                saveLauncher.launch(intent)
+            } catch (e: Exception) {
+                pendingFile = null
+                viewModel.showToast("No file saver available: ${e.localizedMessage}")
+            }
         }
     }
 
@@ -217,7 +262,8 @@ private fun EksAuthenticatedShell(
     }
 
     CompositionLocalProvider(
-        LocalLayoutDirection provides if (langInfo.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+        LocalLayoutDirection provides if (langInfo.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr,
+        LocalStrings provides strings
     ) {
         val navItems = buildList {
             add(Triple(MusicTab.STUDIO, strings.studio, Icons.Filled.GraphicEq))

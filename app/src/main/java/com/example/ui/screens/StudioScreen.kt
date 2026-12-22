@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
@@ -44,6 +45,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -68,10 +70,12 @@ import com.example.R
 import com.example.data.AiTaskState
 import com.example.data.LocalizedStrings
 import com.example.data.MusicTab
+import com.example.data.meterSubdivisionLabel
 import com.example.ui.EksViewModel
 import com.example.ui.components.AutoBonusOfferBanner
 import com.example.ui.components.BottomPianoRollDock
 import com.example.ui.components.ExportActionTile
+import com.example.ui.components.FullSheetMusicDialog
 import com.example.ui.components.SheetMusicPreviewCard
 import com.example.ui.components.TrialCountdownBanner
 import com.example.ui.theme.ChampagneGold
@@ -107,6 +111,7 @@ fun StudioScreen(
     var userNotes by remember { mutableStateOf("") }
     var subTab by remember { mutableStateOf(StudioSubTab.SHEET) }
     var pinLiveScore by remember { mutableStateOf(true) }
+    var showFullSheet by remember { mutableStateOf(false) }
     val notes = remember(record) { record.noteEvents() }
 
     // Zero-permission SAF picker supporting ANY media format from device
@@ -202,7 +207,7 @@ fun StudioScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "AI TRANSCRIPTION STUDIO",
+                                text = strings.studioHeading,
                                 style = MaterialTheme.typography.labelMedium,
                                 color = ChampagneGoldBright
                             )
@@ -249,8 +254,8 @@ fun StudioScreen(
                         Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            if (access.hasFullAccess) "${strings.uploadMedia} • Limitless (Trial/Premium)"
-                            else "${strings.uploadMedia} • First ${access.previewLimitSeconds}s Only",
+                            if (access.hasFullAccess) "${strings.uploadMedia} • ${strings.uploadLimitlessTag}"
+                            else "${strings.uploadMedia} • ${String.format(strings.uploadPreviewTag, access.previewLimitSeconds)}",
                             style = MaterialTheme.typography.labelLarge
                         )
                     }
@@ -283,7 +288,7 @@ fun StudioScreen(
                                 .testTag("transcribe_link_button")
                         ) {
                             Text(
-                                text = "Analyse",
+                                text = strings.analyseButton,
                                 style = MaterialTheme.typography.labelLarge
                             )
                         }
@@ -292,7 +297,7 @@ fun StudioScreen(
                     OutlinedTextField(
                         value = userNotes,
                         onValueChange = { userNotes = it },
-                        placeholder = { Text("Optional: song name, genre, tempo or instrument focus…", fontSize = 12.sp) },
+                        placeholder = { Text(strings.optionalNotesHint, fontSize = 12.sp) },
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -365,10 +370,27 @@ fun StudioScreen(
                         playheadBeat = playheadBeat,
                         isPlaying = isPlaying,
                         onPlayToggle = { viewModel.togglePlayback() },
-                        onSeekToBeat = { beat -> viewModel.seekPlaybackToBeat(beat) }
+                        onSeekToBeat = { beat -> viewModel.seekPlaybackToBeat(beat) },
+                        onOpenFullSheet = { showFullSheet = true }
                     )
+                    OutlinedButton(
+                        onClick = { showFullSheet = true },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("open_full_sheet_button")
+                    ) {
+                        Icon(Icons.Filled.Fullscreen, contentDescription = null, tint = ChampagneGoldBright, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "Open Full Music Sheet (${record.timeSignature})",
+                            color = ChampagneGoldBright,
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
                     Text(
-                        text = "Tip: Hit Play on the score or Piano Roll to watch both play in sync. Tap any measure to seek.",
+                        text = strings.sheetSyncTip,
                         style = MaterialTheme.typography.bodyMedium,
                         color = ParchmentMuted
                     )
@@ -384,9 +406,18 @@ fun StudioScreen(
                             .padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text("Detected Musical Perspective", style = MaterialTheme.typography.titleLarge, color = IvoryText)
-                        Text("Genre: ${record.genre}  •  Duration: ${"%.1f".format(record.durationSeconds)}s", color = ParchmentMuted, style = MaterialTheme.typography.bodyMedium)
-                        Text("Chord Progression", style = MaterialTheme.typography.titleMedium, color = ChampagneGoldBright)
+                        Text(strings.detectedPerspective, style = MaterialTheme.typography.titleLarge, color = IvoryText)
+                        Text(
+                            "${record.genre}  •  ${"%.1f".format(record.durationSeconds)}s  •  Meter ${record.timeSignature}",
+                            color = StudioTeal,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Text(
+                            meterSubdivisionLabel(record.timeSignature),
+                            color = ParchmentMuted,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Text(strings.chordProgression, style = MaterialTheme.typography.titleMedium, color = ChampagneGoldBright)
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                             record.chords.take(8).forEach { chord ->
                                 Box(
@@ -400,9 +431,9 @@ fun StudioScreen(
                                 }
                             }
                         }
-                        Text("Detected Instruments", style = MaterialTheme.typography.titleMedium, color = StudioTeal)
+                        Text(strings.detectedInstruments, style = MaterialTheme.typography.titleMedium, color = StudioTeal)
                         Text(record.instruments.joinToString(" • "), color = IvoryText, style = MaterialTheme.typography.bodyMedium)
-                        Text("AI Coaching & Practice Notes", style = MaterialTheme.typography.titleMedium, color = EmeraldLive)
+                        Text(strings.coachingNotes, style = MaterialTheme.typography.titleMedium, color = EmeraldLive)
                         record.practiceTips.forEach { tip ->
                             Text("• $tip", color = ParchmentMuted, style = MaterialTheme.typography.bodyMedium)
                         }
@@ -413,8 +444,8 @@ fun StudioScreen(
                     val locked = !access.hasFullAccess
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         ExportActionTile(
-                            title = "Download Piano Roll Video (MP4)",
-                            subtitle = "Saved to device (Movies/EKS Music) • Official EKS logo + piano sound",
+                            title = strings.downloadPianoRollVideo,
+                            subtitle = strings.downloadPianoRollVideoSub,
                             icon = Icons.Filled.VideoFile,
                             locked = locked,
                             accent = StudioTeal,
@@ -423,38 +454,38 @@ fun StudioScreen(
                         )
                         ExportActionTile(
                             title = strings.downloadAudioOnly,
-                            subtitle = "Piano roll playback sound only (44.1 kHz 16-bit WAV)",
+                            subtitle = strings.downloadAudioOnlySub,
                             icon = Icons.Filled.GraphicEq,
                             locked = locked,
                             accent = ChampagneGold,
-                            onClick = { viewModel.exportWav() },
+                            onClick = { viewModel.exportWav(context = context) },
                             testTag = "export_wav_button"
                         )
                         ExportActionTile(
                             title = strings.downloadMidi,
-                            subtitle = "Standard MIDI (.mid) with tempo & ${record.timeSignature} meter",
+                            subtitle = "${strings.downloadMidiSub} (${record.timeSignature})",
                             icon = Icons.Filled.MusicNote,
                             locked = locked,
                             accent = StudioTeal,
-                            onClick = { viewModel.exportMidi() },
+                            onClick = { viewModel.exportMidi(context = context) },
                             testTag = "export_midi_button"
                         )
                         ExportActionTile(
                             title = strings.downloadSheetPdf,
-                            subtitle = "Concert Engraving Grand Staff PDF with auto time signature",
+                            subtitle = strings.downloadSheetPdfSub,
                             icon = Icons.Filled.PictureAsPdf,
                             locked = locked,
                             accent = ChampagneGoldBright,
-                            onClick = { viewModel.exportSheetPdf() },
+                            onClick = { viewModel.exportSheetPdf(context = context) },
                             testTag = "export_pdf_button"
                         )
                         ExportActionTile(
                             title = strings.downloadMusicXml,
-                            subtitle = "Open notation XML file for desktop engraving software",
+                            subtitle = strings.downloadMusicXmlSub,
                             icon = Icons.Filled.Code,
                             locked = locked,
                             accent = EmeraldLive,
-                            onClick = { viewModel.exportMusicXml() },
+                            onClick = { viewModel.exportMusicXml(context = context) },
                             testTag = "export_xml_button"
                         )
                     }
@@ -472,8 +503,8 @@ fun StudioScreen(
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Icon(Icons.Filled.AudioFile, contentDescription = null, tint = ChampagneGold, modifier = Modifier.size(32.dp))
-                            Text("Your cloud studio library is empty", style = MaterialTheme.typography.titleMedium, color = IvoryText)
-                            Text("Tap the bookmark icon above to save transcriptions.", style = MaterialTheme.typography.bodyMedium, color = ParchmentMuted)
+                            Text(strings.emptyLibraryTitle, style = MaterialTheme.typography.titleMedium, color = IvoryText)
+                            Text(strings.emptyLibrarySubtitle, style = MaterialTheme.typography.bodyMedium, color = ParchmentMuted)
                         }
                     } else {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -523,6 +554,7 @@ fun StudioScreen(
                 isPlaying = isPlaying,
                 onPlayToggle = { viewModel.togglePlayback() },
                 onSeekToBeat = { beat -> viewModel.seekPlaybackToBeat(beat) },
+                onOpenFullSheet = { showFullSheet = true },
                 compact = true,
                 showHeader = false
             )
@@ -547,6 +579,25 @@ fun StudioScreen(
                 }
             },
             onExportVideoClick = { viewModel.exportPianoRollVideo(context) }
+        )
+    }
+
+    if (showFullSheet) {
+        FullSheetMusicDialog(
+            title = record.title,
+            keySignature = record.keySignature,
+            timeSignature = record.timeSignature,
+            tempoBpm = record.tempoBpm.toInt(),
+            chords = record.chords,
+            notes = notes,
+            playheadBeat = playheadBeat,
+            isPlaying = isPlaying,
+            onPlayToggle = { viewModel.togglePlayback() },
+            onSeekToBeat = { beat -> viewModel.seekPlaybackToBeat(beat) },
+            onTimeSignatureSelected = { newMeter -> viewModel.updateActiveTimeSignature(newMeter) },
+            onExportPdf = { viewModel.exportSheetPdf(context = context) },
+            onExportMusicXml = { viewModel.exportMusicXml(context = context) },
+            onDismiss = { showFullSheet = false }
         )
     }
 }

@@ -187,7 +187,7 @@ fun SubscriptionScreen(
                 Text(strings.redeemBonusCode, style = MaterialTheme.typography.titleLarge, color = IvoryText)
             }
             Text(
-                text = "Have a free trial extension, percentage discount, or Lifetime Premium code? Apply it below.",
+                text = strings.bonusCodeHint,
                 style = MaterialTheme.typography.bodyMedium,
                 color = ParchmentMuted
             )
@@ -212,7 +212,7 @@ fun SubscriptionScreen(
                     colors = ButtonDefaults.buttonColors(containerColor = StudioTeal, contentColor = ObsidianVoid),
                     modifier = Modifier.height(52.dp).testTag("redeem_bonus_button")
                 ) {
-                    Text("Apply")
+                    Text(strings.applyLabel)
                 }
             }
         }
@@ -229,7 +229,7 @@ fun SubscriptionScreen(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Filled.AccountBalanceWallet, contentDescription = null, tint = ChampagneGoldBright)
-                Text("Available Payment Methods", style = MaterialTheme.typography.titleLarge, color = IvoryText)
+                Text(strings.availablePayments, style = MaterialTheme.typography.titleLarge, color = IvoryText)
             }
 
             methods.forEachIndexed { idx, method ->
@@ -253,7 +253,7 @@ fun SubscriptionScreen(
                 )
             }
 
-            Text("Submit Payment Confirmation", style = MaterialTheme.typography.titleMedium, color = ChampagneGoldBright)
+            Text(strings.submitPaymentTitle, style = MaterialTheme.typography.titleMedium, color = ChampagneGoldBright)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -271,14 +271,14 @@ fun SubscriptionScreen(
             OutlinedTextField(
                 value = payerPhone,
                 onValueChange = { payerPhone = it },
-                label = { Text("Your Phone / Account") },
+                label = { Text(strings.yourPhoneLabel) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth().testTag("payer_phone_input")
             )
             OutlinedTextField(
                 value = referenceCode,
                 onValueChange = { referenceCode = it },
-                label = { Text("Transaction ID / Reference") },
+                label = { Text(strings.transactionRefLabel) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth().testTag("payment_ref_input")
             )
@@ -310,7 +310,7 @@ fun SubscriptionScreen(
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text("Your Payment Submissions", style = MaterialTheme.typography.titleMedium, color = IvoryText)
+                Text(strings.paymentHistoryTitle, style = MaterialTheme.typography.titleMedium, color = IvoryText)
                 myPayments.forEach { p ->
                     val statusColor = when (p.status) {
                         "approved" -> EmeraldLive

@@ -38,6 +38,8 @@ object AcademyCatalog {
         "Drums & Rhythm", "Vocals", "Saxophone & Brass", "Woodwinds & Flute", "Production & DAW"
     )
 
+    val allLevels = listOf("All", "Beginner", "Intermediate", "Advanced", "Master", "Conservatory")
+
     val courses: List<AcademyLesson> = listOf(
         AcademyLesson(
             id = "classical_harmony_01",
@@ -657,7 +659,7 @@ object AcademyCatalog {
                 )
             )
         )
-    )
+    ) + extendedAcademyCourses
 
     val starterTranscriptionNotes: List<NoteEvent> = listOf(
         NoteEvent(48, 0.0, 2.0, 88, "LH"), NoteEvent(55, 0.0, 2.0, 74, "LH"),

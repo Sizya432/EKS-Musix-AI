@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Hearing
 import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PlayArrow
@@ -72,6 +73,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.audio.LessonVideoExporter
 import com.example.data.AcademyCatalog
 import com.example.data.AcademyLesson
 import com.example.data.LocalizedStrings
@@ -80,9 +82,12 @@ import com.example.ui.EksViewModel
 import com.example.ui.components.AcademyIllustration
 import com.example.ui.components.EarTrainingLabView
 import com.example.ui.components.ExportActionTile
+import com.example.ui.components.FullSheetMusicDialog
 import com.example.ui.components.HarmonyCircleLabView
 import com.example.ui.components.MetronomeStudioView
+import com.example.ui.components.ReharmonizationLabView
 import com.example.ui.components.SheetMusicPreviewCard
+import com.example.ui.components.StudyMaterialsVaultView
 import com.example.ui.theme.ChampagneGold
 import com.example.ui.theme.ChampagneGoldBright
 import com.example.ui.theme.CrimsonAlert
@@ -98,6 +103,8 @@ import kotlinx.coroutines.delay
 
 private enum class AcademyHubTab(val label: String) {
     COURSES("Courses"),
+    STUDY("Study"),
+    REHARM("Reharm"),
     EAR_LAB("Ear Lab"),
     METRONOME("Metronome"),
     HARMONY("Harmony")
@@ -109,6 +116,7 @@ fun AcademyScreen(
     strings: LocalizedStrings
 ) {
     val profile by viewModel.userProfile.collectAsStateWithLifecycle()
+    val activeRecord by viewModel.activeTranscription.collectAsStateWithLifecycle()
     val completedIds = profile?.completedLessonIds?.toSet() ?: emptySet()
     val completedCourseCount = remember(completedIds) {
         AcademyCatalog.courses.count { it.id in completedIds }
@@ -117,6 +125,7 @@ fun AcademyScreen(
     var activeHubTab by remember { mutableStateOf(AcademyHubTab.COURSES) }
     var selectedGenre by remember { mutableStateOf("All") }
     var selectedInstrument by remember { mutableStateOf("All") }
+    var selectedLevel by remember { mutableStateOf("All") }
     var openedLesson by remember { mutableStateOf<AcademyLesson?>(null) }
 
     val lesson = openedLesson
@@ -140,10 +149,11 @@ fun AcademyScreen(
         return
     }
 
-    val filtered = remember(selectedGenre, selectedInstrument) {
+    val filtered = remember(selectedGenre, selectedInstrument, selectedLevel) {
         AcademyCatalog.courses.filter { c ->
             (selectedGenre == "All" || c.genre == selectedGenre) &&
-                (selectedInstrument == "All" || c.instrument == selectedInstrument)
+                (selectedInstrument == "All" || c.instrument == selectedInstrument) &&
+                (selectedLevel == "All" || c.level == selectedLevel)
         }
     }
 
@@ -182,17 +192,17 @@ fun AcademyScreen(
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            text = "EKS GLOBAL CONSERVATORY",
+                            text = strings.academyTitle,
                             style = MaterialTheme.typography.labelMedium,
                             color = ChampagneGoldBright
                         )
                         Text(
-                            text = "All Genres • All Instruments",
+                            text = strings.academySubtitle,
                             style = MaterialTheme.typography.headlineLarge,
                             color = IvoryText
                         )
                         Text(
-                            text = "Completed $completedCourseCount/${AcademyCatalog.courses.size} • Quiz XP: ${profile?.quizScoreTotal ?: 0}",
+                            text = "$completedCourseCount/${AcademyCatalog.courses.size} • XP: ${profile?.quizScoreTotal ?: 0}",
                             style = MaterialTheme.typography.bodyMedium,
                             color = StudioTeal
                         )
@@ -211,9 +221,19 @@ fun AcademyScreen(
                 AcademyHubTab.entries.forEach { tab ->
                     val icon = when (tab) {
                         AcademyHubTab.COURSES -> Icons.Filled.LibraryMusic
+                        AcademyHubTab.STUDY -> Icons.Filled.MenuBook
+                        AcademyHubTab.REHARM -> Icons.Filled.AutoAwesome
                         AcademyHubTab.EAR_LAB -> Icons.Filled.Hearing
                         AcademyHubTab.METRONOME -> Icons.Filled.Timer
                         AcademyHubTab.HARMONY -> Icons.Filled.GraphicEq
+                    }
+                    val tabText = when (tab) {
+                        AcademyHubTab.COURSES -> strings.tabCourses
+                        AcademyHubTab.STUDY -> "Study"
+                        AcademyHubTab.REHARM -> "Reharm"
+                        AcademyHubTab.EAR_LAB -> strings.tabEarLab
+                        AcademyHubTab.METRONOME -> strings.tabMetronome
+                        AcademyHubTab.HARMONY -> strings.tabHarmony
                     }
                     FilterChip(
                         selected = activeHubTab == tab,
@@ -227,7 +247,7 @@ fun AcademyScreen(
                         },
                         label = {
                             Text(
-                                tab.label,
+                                tabText,
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = if (activeHubTab == tab) FontWeight.SemiBold else FontWeight.Normal
                             )
@@ -244,6 +264,18 @@ fun AcademyScreen(
         }
 
         when (activeHubTab) {
+            AcademyHubTab.STUDY -> {
+                item {
+                    StudyMaterialsVaultView()
+                }
+            }
+
+            AcademyHubTab.REHARM -> {
+                item {
+                    ReharmonizationLabView(activeRecord = activeRecord)
+                }
+            }
+
             AcademyHubTab.EAR_LAB -> {
                 item {
                     EarTrainingLabView(onEarnXp = { xp -> viewModel.awardEarLabXp(xp) })
@@ -264,7 +296,7 @@ fun AcademyScreen(
 
             AcademyHubTab.COURSES -> {
                 item {
-                    Text("Genre Track", style = MaterialTheme.typography.labelMedium, color = ChampagneGold)
+                    Text(strings.genreTrack, style = MaterialTheme.typography.labelMedium, color = ChampagneGold)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -275,7 +307,7 @@ fun AcademyScreen(
                             FilterChip(
                                 selected = selectedGenre == g,
                                 onClick = { selectedGenre = g },
-                                label = { Text(g, style = MaterialTheme.typography.labelSmall) },
+                                label = { Text(if (g == "All") strings.allLabel else g, style = MaterialTheme.typography.labelSmall) },
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = ChampagneGold.copy(alpha = 0.22f),
                                     selectedLabelColor = ChampagneGoldBright
@@ -286,7 +318,7 @@ fun AcademyScreen(
                 }
 
                 item {
-                    Text("Instrument Track", style = MaterialTheme.typography.labelMedium, color = StudioTeal)
+                    Text(strings.instrumentTrack, style = MaterialTheme.typography.labelMedium, color = StudioTeal)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -297,11 +329,34 @@ fun AcademyScreen(
                             FilterChip(
                                 selected = selectedInstrument == inst,
                                 onClick = { selectedInstrument = inst },
-                                label = { Text(inst, style = MaterialTheme.typography.labelSmall) },
+                                label = { Text(if (inst == "All") strings.allLabel else inst, style = MaterialTheme.typography.labelSmall) },
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = StudioTeal.copy(alpha = 0.22f),
                                     selectedLabelColor = StudioTeal
                                 )
+                            )
+                        }
+                    }
+                }
+
+                item {
+                    Text("Level Track", style = MaterialTheme.typography.labelMedium, color = EmeraldLive)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        AcademyCatalog.allLevels.forEach { lvl ->
+                            FilterChip(
+                                selected = selectedLevel == lvl,
+                                onClick = { selectedLevel = lvl },
+                                label = { Text(if (lvl == "All") strings.allLabel else lvl, style = MaterialTheme.typography.labelSmall) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = EmeraldLive.copy(alpha = 0.22f),
+                                    selectedLabelColor = EmeraldLive
+                                ),
+                                modifier = Modifier.testTag("academy_level_${lvl.lowercase()}")
                             )
                         }
                     }
@@ -319,8 +374,7 @@ fun AcademyScreen(
                         ) {
                             Icon(Icons.Filled.School, contentDescription = null, tint = ChampagneGold, modifier = Modifier.size(34.dp))
                             Spacer(Modifier.height(6.dp))
-                            Text("No courses match both filters.", style = MaterialTheme.typography.titleMedium, color = IvoryText)
-                            Text("Try selecting \"All\" on genre or instrument.", style = MaterialTheme.typography.bodyMedium, color = ParchmentMuted)
+                            Text(strings.noCoursesMatch, style = MaterialTheme.typography.titleMedium, color = IvoryText)
                         }
                     }
                 } else {
@@ -428,6 +482,9 @@ private fun LessonDetailView(
     var tutorQuestion by remember { mutableStateOf("") }
     var quizMode by remember { mutableStateOf(false) }
     var speedFactor by remember { mutableFloatStateOf(1.0f) }
+    var selectedVideoSec by remember { mutableIntStateOf(120) }
+    var showFullLessonSheet by remember { mutableStateOf(false) }
+    val normalStudyBpm = remember(lesson) { LessonVideoExporter.normalStudyBpmFor(lesson) }
     val effectiveBpm = (lesson.tempoBpm * speedFactor).toInt().coerceIn(40, 220)
 
     val totalDemoBeats = remember(lesson.demoNotes) {
@@ -478,8 +535,8 @@ private fun LessonDetailView(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("MASTERCLASS VIDEO TUTORIAL", style = MaterialTheme.typography.labelMedium, color = ChampagneGoldBright)
-                Text("Step ${activeStepIndex + 1}/${lesson.videoSteps.size}", style = MaterialTheme.typography.labelMedium, color = StudioTeal)
+                Text(strings.masteryVideoTitle, style = MaterialTheme.typography.labelMedium, color = ChampagneGoldBright)
+                Text("${activeStepIndex + 1}/${lesson.videoSteps.size}", style = MaterialTheme.typography.labelMedium, color = StudioTeal)
             }
             LinearProgressIndicator(
                 progress = { (activeStepIndex + 1).toFloat() / lesson.videoSteps.size.coerceAtLeast(1) },
@@ -506,14 +563,14 @@ private fun LessonDetailView(
                 ) {
                     Icon(if (isPlaying) Icons.Filled.Stop else Icons.Filled.PlayArrow, contentDescription = null)
                     Spacer(Modifier.width(6.dp))
-                    Text(if (isPlaying) strings.stop else "Play Tutorial + Audio")
+                    Text(if (isPlaying) strings.stop else strings.playTutorialAudio)
                 }
                 OutlinedButton(
                     onClick = { activeStepIndex = (activeStepIndex + 1) % lesson.videoSteps.size },
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.height(48.dp)
                 ) {
-                    Text("Next Step", color = IvoryText)
+                    Text(strings.nextStep, color = IvoryText)
                 }
             }
             Row(
@@ -523,8 +580,8 @@ private fun LessonDetailView(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Icon(Icons.Filled.Speed, contentDescription = "Tempo speed", tint = StudioTeal, modifier = Modifier.size(16.dp))
-                Text("Speed • $effectiveBpm BPM", style = MaterialTheme.typography.labelSmall, color = ParchmentMuted)
+                Icon(Icons.Filled.Speed, contentDescription = strings.speedLabel, tint = StudioTeal, modifier = Modifier.size(16.dp))
+                Text("${strings.speedLabel} • $effectiveBpm BPM", style = MaterialTheme.typography.labelSmall, color = ParchmentMuted)
                 listOf(0.5f, 0.75f, 1.0f, 1.25f).forEach { factor ->
                     val label = when (factor) {
                         0.5f -> "0.5×"
@@ -556,9 +613,9 @@ private fun LessonDetailView(
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text("Conservatory Theory Deep Dive", style = MaterialTheme.typography.titleLarge, color = ChampagneGoldBright)
+            Text(strings.theoryDeepDive, style = MaterialTheme.typography.titleLarge, color = ChampagneGoldBright)
             Text(lesson.theoryDeepDive, style = MaterialTheme.typography.bodyLarge, color = IvoryText)
-            Text("Practical Exercise", style = MaterialTheme.typography.titleMedium, color = StudioTeal)
+            Text(strings.practicalExercise, style = MaterialTheme.typography.titleMedium, color = StudioTeal)
             Text(lesson.practicalExercise, style = MaterialTheme.typography.bodyMedium, color = ParchmentMuted)
         }
 
@@ -581,29 +638,52 @@ private fun LessonDetailView(
             playheadBeat = playheadBeat,
             isPlaying = isPlaying,
             onPlayToggle = { viewModel.togglePlayback(lesson.demoNotes, effectiveBpm) },
-            onSeekToBeat = { beat -> viewModel.seekPlaybackToBeat(beat, lesson.demoNotes, effectiveBpm) }
+            onSeekToBeat = { beat -> viewModel.seekPlaybackToBeat(beat, lesson.demoNotes, effectiveBpm) },
+            onOpenFullSheet = { showFullLessonSheet = true }
         )
 
-        // Downloadable Lesson Media (Video MP4, Music Sheet PDF, MIDI)
+        // Downloadable Lesson Media (Video MP4 up to 5 min @ normal speed + sound, Music Sheet PDF, MIDI)
         val locked = !access.hasFullAccess
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text("Video Length:", style = MaterialTheme.typography.labelSmall, color = ParchmentMuted)
+                listOf(60 to "1 min", 120 to "2 min", 180 to "3 min", 300 to "5 min").forEach { (sec, label) ->
+                    FilterChip(
+                        selected = selectedVideoSec == sec,
+                        onClick = { selectedVideoSec = sec },
+                        label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = StudioTeal.copy(alpha = 0.24f),
+                            selectedLabelColor = StudioTeal
+                        ),
+                        modifier = Modifier.testTag("lesson_video_len_$sec")
+                    )
+                }
+            }
             ExportActionTile(
-                title = strings.downloadLessonVideo,
-                subtitle = "Saved to device (Movies/EKS Music) • EKS logo + chords",
+                title = "${strings.downloadLessonVideo} (${selectedVideoSec / 60} min)",
+                subtitle = "Normal speed • $normalStudyBpm BPM • EKS logo + piano sound • Movies/EKS Music",
                 icon = Icons.Filled.VideoFile,
                 locked = locked,
                 accent = StudioTeal,
-                onClick = { viewModel.exportLessonVideo(context, lesson) },
+                onClick = { viewModel.exportLessonVideo(context, lesson, selectedVideoSec) },
                 testTag = "download_lesson_video_button"
             )
             ExportActionTile(
                 title = strings.downloadSheetPdf,
-                subtitle = "Concert Engraving lesson score (${lesson.timeSignature})",
+                subtitle = "${strings.downloadSheetPdfSub} (${lesson.timeSignature})",
                 icon = Icons.Filled.PictureAsPdf,
                 locked = locked,
                 accent = ChampagneGold,
                 onClick = {
                     viewModel.exportSheetPdf(
+                        context = context,
                         title = lesson.title,
                         subtitle = "${lesson.genre} • ${lesson.instrument}",
                         keySig = lesson.keySignature,
@@ -617,12 +697,18 @@ private fun LessonDetailView(
             )
             ExportActionTile(
                 title = strings.downloadMidi,
-                subtitle = "Practice MIDI file at ${lesson.tempoBpm} BPM",
+                subtitle = "${strings.downloadMidiSub} (${lesson.tempoBpm} BPM)",
                 icon = Icons.Filled.MusicNote,
                 locked = locked,
                 accent = EmeraldLive,
                 onClick = {
-                    viewModel.exportMidi(lesson.demoNotes, lesson.tempoBpm, lesson.timeSignature, lesson.title)
+                    viewModel.exportMidi(
+                        context = context,
+                        notes = lesson.demoNotes,
+                        bpm = lesson.tempoBpm,
+                        timeSig = lesson.timeSignature,
+                        title = lesson.title
+                    )
                 },
                 testTag = "download_lesson_midi_button"
             )
@@ -645,10 +731,10 @@ private fun LessonDetailView(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Icon(Icons.Filled.Quiz, contentDescription = null, tint = ChampagneGoldBright)
-                    Text("Mastery Quiz", style = MaterialTheme.typography.titleLarge, color = IvoryText)
+                    Text(strings.masteryQuiz, style = MaterialTheme.typography.titleLarge, color = IvoryText)
                 }
                 if (isCompleted) {
-                    Text("PASSED", style = MaterialTheme.typography.labelMedium, color = EmeraldLive)
+                    Text(strings.passedLabel, style = MaterialTheme.typography.labelMedium, color = EmeraldLive)
                 }
             }
             if (!quizMode) {
@@ -671,13 +757,14 @@ private fun LessonDetailView(
                         if (quizGenerating) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                         else Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = StudioTeal, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("AI Bonus Quiz", color = StudioTeal)
+                        Text(strings.aiBonusQuiz, color = StudioTeal)
                     }
                 }
             } else {
                 val activeQuestions = aiQuiz ?: lesson.quiz
                 InteractiveQuizBlock(
                     questions = activeQuestions,
+                    strings = strings,
                     onComplete = { score ->
                         viewModel.recordQuizCompletion(lesson.id, score * 50L)
                         quizMode = false
@@ -700,7 +787,7 @@ private fun LessonDetailView(
             OutlinedTextField(
                 value = tutorQuestion,
                 onValueChange = { tutorQuestion = it },
-                placeholder = { Text("Ask about voicings, fingering, scales, or rhythm…") },
+                placeholder = { Text(strings.tutorHint) },
                 modifier = Modifier.fillMaxWidth().testTag("ai_tutor_input")
             )
             Button(
@@ -712,7 +799,7 @@ private fun LessonDetailView(
                 modifier = Modifier.height(48.dp).testTag("ask_ai_tutor_button")
             ) {
                 if (tutorLoading) CircularProgressIndicator(Modifier.size(18.dp), color = ObsidianVoid, strokeWidth = 2.dp)
-                else Text("Ask Professor")
+                else Text(strings.askProfessorBtn)
             }
             tutorAnswer?.let {
                 Text(it, style = MaterialTheme.typography.bodyMedium, color = IvoryText)
@@ -721,11 +808,50 @@ private fun LessonDetailView(
 
         Spacer(Modifier.height(24.dp))
     }
+
+    if (showFullLessonSheet) {
+        FullSheetMusicDialog(
+            title = lesson.title,
+            keySignature = lesson.keySignature,
+            timeSignature = lesson.timeSignature,
+            tempoBpm = effectiveBpm,
+            chords = lesson.chords,
+            notes = lesson.demoNotes,
+            playheadBeat = playheadBeat,
+            isPlaying = isPlaying,
+            onPlayToggle = { viewModel.togglePlayback(lesson.demoNotes, effectiveBpm) },
+            onSeekToBeat = { beat -> viewModel.seekPlaybackToBeat(beat, lesson.demoNotes, effectiveBpm) },
+            onExportPdf = {
+                viewModel.exportSheetPdf(
+                    context = context,
+                    title = lesson.title,
+                    subtitle = "${lesson.genre} • ${lesson.instrument}",
+                    keySig = lesson.keySignature,
+                    timeSig = lesson.timeSignature,
+                    bpm = lesson.tempoBpm,
+                    chords = lesson.chords,
+                    notes = lesson.demoNotes
+                )
+            },
+            onExportMusicXml = {
+                viewModel.exportMusicXml(
+                    context = context,
+                    title = lesson.title,
+                    keySig = lesson.keySignature,
+                    timeSig = lesson.timeSignature,
+                    bpm = lesson.tempoBpm,
+                    notes = lesson.demoNotes
+                )
+            },
+            onDismiss = { showFullLessonSheet = false }
+        )
+    }
 }
 
 @Composable
 private fun InteractiveQuizBlock(
     questions: List<QuizQuestion>,
+    strings: LocalizedStrings,
     onComplete: (Int) -> Unit
 ) {
     var index by remember { mutableIntStateOf(0) }
@@ -735,7 +861,7 @@ private fun InteractiveQuizBlock(
 
     val q = questions.getOrNull(index) ?: return
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Question ${index + 1} / ${questions.size}", style = MaterialTheme.typography.labelMedium, color = ChampagneGold)
+        Text("${index + 1} / ${questions.size}", style = MaterialTheme.typography.labelMedium, color = ChampagneGold)
         Text(q.question, style = MaterialTheme.typography.titleMedium, color = IvoryText)
         q.options.forEachIndexed { i, opt ->
             val bg = when {
@@ -781,9 +907,9 @@ private fun InteractiveQuizBlock(
         ) {
             Text(
                 when {
-                    !revealed -> "Check Answer"
-                    index + 1 < questions.size -> "Next Question"
-                    else -> "Finish Quiz ($correctCount/${questions.size})"
+                    !revealed -> strings.checkAnswer
+                    index + 1 < questions.size -> strings.nextQuestion
+                    else -> "${strings.finishQuiz} ($correctCount/${questions.size})"
                 }
             )
         }

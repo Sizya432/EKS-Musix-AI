@@ -44,25 +44,25 @@ class AiMusicRepository {
     private val transcriptionSchema = Schema.obj(
         properties = mapOf(
             "title" to Schema.string(description = "Song or transcription title"),
-            "keySignature" to Schema.string(description = "Detected musical key e.g. C Major, A Minor, F# Minor"),
-            "timeSignature" to Schema.string(description = "Automatic detected time signature from the piece perspective e.g. 4/4, 3/4, 6/8, 5/4, 7/8, 12/8, 2/4"),
-            "tempoBpm" to Schema.integer(description = "Tempo in BPM between 45 and 220"),
+            "keySignature" to Schema.string(description = "Detected musical key e.g. C Major, A Minor, F# Minor, Eb Major"),
+            "timeSignature" to Schema.string(description = "Detected time signature from strong/weak accents, pulse, and harmonic rhythm. Must be one of: 2/4, 3/4, 4/4, 5/4, 6/4, 2/2, 3/8, 5/8, 6/8, 7/8, 9/8, 12/8"),
+            "tempoBpm" to Schema.integer(description = "Quarter-note tempo in BPM between 45 and 220"),
             "genre" to Schema.string(description = "Musical genre"),
             "durationSeconds" to Schema.double(description = "Transcribed duration in seconds"),
             "instruments" to Schema.array(items = Schema.string(), description = "Detected instruments"),
-            "chords" to Schema.array(items = Schema.string(), description = "Measure chord symbols"),
-            "practiceTips" to Schema.array(items = Schema.string(), description = "Concrete musical practice & performance tips"),
+            "chords" to Schema.array(items = Schema.string(), description = "Chord symbol for EACH measure in exact order (one chord per measure matching the detected timeSignature barlines)"),
+            "practiceTips" to Schema.array(items = Schema.string(), description = "Concrete musical practice & performance tips including how to count the detected time signature"),
             "notes" to Schema.array(
                 items = Schema.obj(
                     properties = mapOf(
                         "pitchMidi" to Schema.integer(description = "MIDI pitch 28 to 96"),
-                        "startBeat" to Schema.double(description = "Beat offset starting at 0.0"),
-                        "durationBeats" to Schema.double(description = "Note length in beats (0.25 to 4.0)"),
+                        "startBeat" to Schema.double(description = "Quarter-note beat offset starting at 0.0, strictly aligned to measure boundaries of the detected timeSignature (e.g., 3/4 bars at 0,3,6; 6/8 bars at 0,3,6; 4/4 bars at 0,4,8; 5/4 bars at 0,5,10; 12/8 bars at 0,6,12)"),
+                        "durationBeats" to Schema.double(description = "Note length in quarter-note beats (0.25 to 4.0; eighth=0.5, dotted-quarter=1.5, half=2.0, dotted-half=3.0)"),
                         "velocity" to Schema.integer(description = "Velocity 50 to 120"),
                         "hand" to Schema.enumeration(listOf("RH", "LH"), description = "Treble right hand RH or bass left hand LH")
                     )
                 ),
-                description = "Polyphonic piano-roll notes covering the requested duration (up to 420 notes for full-length Premium songs: melody + chords + bass across all sections)"
+                description = "Polyphonic Grand Staff piano-roll notes covering the requested duration (up to 420 notes for full-length Premium songs: RH melody + LH chords/bass aligned to every measure)"
             )
         )
     )
@@ -208,11 +208,18 @@ class AiMusicRepository {
             appendLine("Source: $sourceLabel ($sourceType)")
             if (userNotes.isNotBlank()) appendLine("User notes/context: $userNotes")
             appendLine("Respond with text fields (title, genre, practiceTips) in $languageName.")
-            appendLine("Automatically detect the most accurate TIME SIGNATURE from this piece's rhythmic perspective (e.g., 4/4, 3/4, 6/8, 12/8, 5/4, 7/8, 2/4).")
-            appendLine("Generate musically coherent, consonant, playable RH (pitchMidi 58-84) and LH (pitchMidi 36-57) notes matching the keySignature and chords.")
+            appendLine("CRITICAL METER DETECTION: Carefully detect the piece's exact TIME SIGNATURE from downbeat accents, bass groove, snare/kick cycle, and chord-change periodicity (e.g., 4/4, 3/4 waltz, 6/8 swaying compound duple, 12/8 slow blues/gospel/afrobeat, 5/4 asymmetric 3+2, 7/8 asymmetric 2+2+3, 2/4 march, 9/8 compound triple).")
+            appendLine("STRICT MEASURE ALIGNMENT FOR FULL SHEET MUSIC: Express every note's startBeat and durationBeats in quarter-note beats aligned cleanly to the detected timeSignature measures:")
+            appendLine("- 4/4 = 4.0 beats/bar (bars start at 0, 4, 8, 12...)")
+            appendLine("- 3/4 = 3.0 beats/bar (bars start at 0, 3, 6, 9...)")
+            appendLine("- 6/8 = 3.0 quarter-beats/bar (6 eighth notes = 0.5 each; emphasize beats 0.0 and 1.5)")
+            appendLine("- 12/8 = 6.0 quarter-beats/bar (12 eighth notes; emphasize beats 0.0, 1.5, 3.0, 4.5)")
+            appendLine("- 5/4 = 5.0 beats/bar (grouped 3+2); 7/8 = 3.5 quarter-beats/bar (grouped 2+2+3); 2/4 = 2.0 beats/bar")
+            appendLine("Return one chord symbol per measure in `chords`, and explain in `practiceTips` how the player should feel/count the detected time signature.")
+            appendLine("Generate musically coherent, consonant, playable RH (pitchMidi 58-84) and LH (pitchMidi 36-57) notes matching the keySignature, chords, and barlines.")
             appendLine(durationInstruction)
             if (canAttachInline) {
-                appendLine("Listen closely to the attached media from beginning to end and transcribe its actual melody, rhythm, tempo, key, and harmony.")
+                appendLine("Listen closely to the attached media from beginning to end and transcribe its actual melody, rhythm, time signature, tempo, key, and harmony.")
             } else {
                 appendLine("Because raw audio bytes were not attached (remote social URL or large/unsupported container), produce a realistic, stylistically authentic full-structure transcription inferred from the title/link/description and note that in practiceTips.")
             }
@@ -235,14 +242,14 @@ class AiMusicRepository {
 
         if (jsonText.isBlank()) throw IllegalStateException("AI returned an empty transcription.")
 
-        val obj = JSONObject(jsonText)
+        val obj = JSONObject(stripJsonFences(jsonText))
         val rawNotes = obj.optJSONArray("notes") ?: JSONArray()
         val bpm = obj.optLong("tempoBpm", 112L).coerceIn(40L, 240L)
         val maxBeatLimit = maxSecondsLimit?.let { (it * bpm) / 60.0 }
 
-        val parsedNotes = mutableListOf<Map<String, Any>>()
+        val parsedNotes = mutableListOf<NoteEvent>()
         for (i in 0 until rawNotes.length()) {
-            val n = rawNotes.getJSONObject(i)
+            val n = rawNotes.optJSONObject(i) ?: continue
             val startBeat = n.optDouble("startBeat", 0.0).coerceAtLeast(0.0)
             if (maxBeatLimit != null && startBeat > maxBeatLimit) continue
             val durationBeats = n.optDouble("durationBeats", 0.5).coerceIn(0.25, 8.0)
@@ -253,24 +260,30 @@ class AiMusicRepository {
                     durationBeats = durationBeats,
                     velocity = n.optInt("velocity", 92).coerceIn(40, 127),
                     hand = if (n.optString("hand") == "LH") "LH" else "RH"
-                ).toMap()
+                )
             )
         }
-        val sortedNotes = parsedNotes
-            .sortedBy { (it["startBeat"] as? Number)?.toDouble() ?: 0.0 }
+        val sortedNoteEvents = parsedNotes
+            .sortedBy { it.startBeat }
             .take(450)
+        val sortedNotes = sortedNoteEvents.map { it.toMap() }
+
+        val rawTimeSig = obj.optString("timeSignature", "").trim()
+        val detectedTimeSig = if (rawTimeSig.isNotBlank() && Regex("^\\s*(\\d{1,2}/\\d{1,2}|[Cc]|cut|¢)\\s*$").matches(rawTimeSig)) {
+            normalizeTimeSignature(rawTimeSig)
+        } else {
+            inferTimeSignatureFromNotes(sortedNoteEvents)
+        }
 
         val instruments = obj.optJSONArray("instruments").toStringList(16)
             .ifEmpty { listOf("Grand Piano") }
-        val chords = obj.optJSONArray("chords").toStringList(56)
+        val chords = obj.optJSONArray("chords").toStringList(64)
             .ifEmpty { listOf("C", "G", "Am", "F") }
         val tips = obj.optJSONArray("practiceTips").toStringList(12)
-            .ifEmpty { listOf("Practice hands separately at 70% tempo before combining.") }
+            .ifEmpty { listOf("Count carefully in $detectedTimeSig (${meterSubdivisionLabel(detectedTimeSig)}) hands separately before combining.") }
 
-        val inferredFromNotes = sortedNotes.maxOfOrNull {
-            val sb = (it["startBeat"] as? Number)?.toDouble() ?: 0.0
-            val db = (it["durationBeats"] as? Number)?.toDouble() ?: 0.5
-            ((sb + db) * 60.0) / bpm
+        val inferredFromNotes = sortedNoteEvents.maxOfOrNull {
+            ((it.startBeat + it.durationBeats) * 60.0) / bpm
         } ?: 16.0
         val rawDur = obj.optDouble("durationSeconds", inferredFromNotes)
             .let { d -> maxOf(d, inferredFromNotes, mediaDurationSeconds ?: 0.0) }
@@ -283,7 +296,7 @@ class AiMusicRepository {
             sourceLabel = sourceLabel.take(260),
             sourceType = if (sourceType in listOf("local", "social", "demo")) sourceType else "demo",
             keySignature = obj.optString("keySignature", "C Major").take(28),
-            timeSignature = obj.optString("timeSignature", "4/4").take(10),
+            timeSignature = detectedTimeSig,
             tempoBpm = bpm,
             genre = obj.optString("genre", "Contemporary").take(50),
             durationSeconds = finalDur,
@@ -333,7 +346,7 @@ class AiMusicRepository {
             }
             sb.toString()
         }
-        val obj = JSONObject(jsonText)
+        val obj = JSONObject(stripJsonFences(jsonText))
         val arr = obj.optJSONArray("questions") ?: return emptyList()
         return (0 until arr.length()).mapNotNull { i ->
             val q = arr.optJSONObject(i) ?: return@mapNotNull null
@@ -346,6 +359,17 @@ class AiMusicRepository {
                 explanation = q.optString("explanation")
             )
         }
+    }
+
+    private fun stripJsonFences(raw: String): String {
+        val trimmed = raw.trim()
+        if (!trimmed.startsWith("```")) return trimmed
+        return trimmed
+            .removePrefix("```json")
+            .removePrefix("```JSON")
+            .removePrefix("```")
+            .removeSuffix("```")
+            .trim()
     }
 
     private fun JSONArray?.toStringList(max: Int): List<String> {

@@ -112,9 +112,22 @@ object PianoRollVideoExporter {
             muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             var videoTrackIndex = -1
             var audioTrackIndex = -1
+            val frameDurationUs = 1_000_000L / FPS
+            var emittedVideoFrames = 0L
+            var nextAudioIdx = 0
             val bufferInfo = MediaCodec.BufferInfo()
             val pendingVideoSamples = mutableListOf<Pair<ByteArray, MediaCodec.BufferInfo>>()
             var outputVideoFormat: MediaFormat? = null
+
+            fun flushAudioUpTo(maxPtsUs: Long) {
+                if (!muxerStarted || encodedAudio == null || audioTrackIndex < 0) return
+                while (nextAudioIdx < encodedAudio.samples.size) {
+                    val chunk = encodedAudio.samples[nextAudioIdx]
+                    if (chunk.info.presentationTimeUs > maxPtsUs) break
+                    muxer?.writeSampleData(audioTrackIndex, ByteBuffer.wrap(chunk.data), chunk.info)
+                    nextAudioIdx++
+                }
+            }
 
             fun tryStartMuxer() {
                 if (muxerStarted) return
@@ -125,8 +138,9 @@ object PianoRollVideoExporter {
                 }
                 muxer!!.start()
                 muxerStarted = true
-                // Flush any early video samples buffered while waiting for format
+                // Flush any early video samples buffered while waiting for format, interleaved with audio
                 for ((bytes, info) in pendingVideoSamples) {
+                    flushAudioUpTo(info.presentationTimeUs)
                     muxer!!.writeSampleData(videoTrackIndex, ByteBuffer.wrap(bytes), info)
                 }
                 pendingVideoSamples.clear()
@@ -134,28 +148,39 @@ object PianoRollVideoExporter {
 
             fun drainVideo(endOfStream: Boolean) {
                 if (endOfStream) videoEncoder?.signalEndOfInputStream()
+                var emptyRetries = 0
                 while (true) {
                     val idx = videoEncoder?.dequeueOutputBuffer(bufferInfo, 10_000L) ?: break
                     when {
                         idx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
                             if (!endOfStream) break
+                            emptyRetries++
+                            if (emptyRetries > 300) break
                         }
                         idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                            emptyRetries = 0
                             outputVideoFormat = videoEncoder?.outputFormat
                             tryStartMuxer()
                         }
                         idx >= 0 -> {
+                            emptyRetries = 0
                             val data = videoEncoder?.getOutputBuffer(idx)
                             if (data != null && (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && bufferInfo.size > 0) {
                                 data.position(bufferInfo.offset)
                                 data.limit(bufferInfo.offset + bufferInfo.size)
+                                val normalizedPtsUs = emittedVideoFrames * frameDurationUs
+                                emittedVideoFrames++
                                 if (muxerStarted) {
-                                    muxer?.writeSampleData(videoTrackIndex, data, bufferInfo)
+                                    flushAudioUpTo(normalizedPtsUs)
+                                    val fixedInfo = MediaCodec.BufferInfo().apply {
+                                        set(bufferInfo.offset, bufferInfo.size, normalizedPtsUs, bufferInfo.flags)
+                                    }
+                                    muxer?.writeSampleData(videoTrackIndex, data, fixedInfo)
                                 } else {
                                     val copy = ByteArray(bufferInfo.size)
                                     data.get(copy)
                                     val infoCopy = MediaCodec.BufferInfo().apply {
-                                        set(0, copy.size, bufferInfo.presentationTimeUs, bufferInfo.flags)
+                                        set(0, copy.size, normalizedPtsUs, bufferInfo.flags)
                                     }
                                     pendingVideoSamples.add(copy to infoCopy)
                                 }
@@ -191,15 +216,25 @@ object PianoRollVideoExporter {
             }
             drainVideo(true)
 
-            // 4. Write encoded AAC audio track synchronized from t = 0
-            if (muxerStarted && encodedAudio != null && audioTrackIndex >= 0) {
-                for (chunk in encodedAudio.samples) {
-                    muxer?.writeSampleData(audioTrackIndex, ByteBuffer.wrap(chunk.data), chunk.info)
-                }
-            }
+            // Flush any remaining encoded AAC audio chunks cleanly
+            flushAudioUpTo(Long.MAX_VALUE)
 
+            videoEncoder.stop()
+            videoEncoder.release()
+            videoEncoder = null
+            if (muxerStarted) {
+                muxer.stop()
+                muxerStarted = false
+            }
+            muxer.release()
+            muxer = null
+
+            if (!outputFile.exists() || outputFile.length() < 1024L) {
+                return Result.failure(IllegalStateException("Video encoder produced an empty MP4 file."))
+            }
             Result.success(outputFile)
         } catch (e: Exception) {
+            runCatching { if (outputFile.exists()) outputFile.delete() }
             Result.failure(e)
         } finally {
             try {
@@ -222,36 +257,9 @@ object PianoRollVideoExporter {
     /**
      * Saves an MP4 file directly into the device Gallery/Movies folder (`Movies/EKS Music`)
      * on Android 10+ with zero storage permissions required.
-     * Returns true if saved directly via MediaStore, false if the caller should launch SAF CreateDocument.
      */
-    fun saveMp4ToMoviesIfSupported(context: Context, sourceFile: File, displayFileName: String): Result<String?> {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            return Result.success(null)
-        }
-        return try {
-            val resolver = context.contentResolver
-            val values = ContentValues().apply {
-                put(MediaStore.Video.Media.DISPLAY_NAME, displayFileName)
-                put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-                put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/EKS Music")
-                put(MediaStore.Video.Media.IS_PENDING, 1)
-            }
-            val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
-                ?: return Result.success(null)
-            resolver.openOutputStream(uri)?.use { out ->
-                sourceFile.inputStream().use { input ->
-                    input.copyTo(out)
-                }
-                out.flush()
-            } ?: return Result.failure(IllegalStateException("Could not open device video storage."))
-            values.clear()
-            values.put(MediaStore.Video.Media.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
-            Result.success("Movies/EKS Music/$displayFileName")
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
-    }
+    fun saveMp4ToMoviesIfSupported(context: Context, sourceFile: File, displayFileName: String): Result<String?> =
+        DeviceMediaSaver.saveFileToMovies(context, sourceFile, displayFileName)
 
     private data class EncodedSample(val data: ByteArray, val info: MediaCodec.BufferInfo)
     private data class EncodedAudioTrack(val format: MediaFormat, val samples: List<EncodedSample>)

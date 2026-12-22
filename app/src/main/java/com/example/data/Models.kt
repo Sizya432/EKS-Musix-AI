@@ -428,7 +428,10 @@ fun isBlackKey(midi: Int): Boolean {
 }
 
 fun parseTimeSignature(timeSig: String): Pair<Int, Int> {
-    val parts = timeSig.trim().split("/")
+    val cleaned = timeSig.trim().uppercase()
+    if (cleaned == "C" || cleaned == "COMMON") return 4 to 4
+    if (cleaned == "CUT" || cleaned == "ALLA BREVE" || cleaned == "¢") return 2 to 2
+    val parts = cleaned.split("/")
     val num = parts.getOrNull(0)?.trim()?.toIntOrNull()?.coerceIn(1, 16) ?: 4
     val den = parts.getOrNull(1)?.trim()?.toIntOrNull()?.let {
         when (it) {
@@ -437,6 +440,139 @@ fun parseTimeSignature(timeSig: String): Pair<Int, Int> {
         }
     } ?: 4
     return num to den
+}
+
+fun normalizeTimeSignature(raw: String): String {
+    val (num, den) = parseTimeSignature(raw)
+    return "$num/$den"
+}
+
+/** Exact measure length expressed in quarter-note beats (e.g. 4/4 -> 4.0, 3/4 -> 3.0, 6/8 -> 3.0, 7/8 -> 3.5, 12/8 -> 6.0). */
+fun beatsPerMeasureFor(timeSig: String): Double {
+    val (num, den) = parseTimeSignature(timeSig)
+    return num.toDouble() * (4.0 / den.toDouble())
+}
+
+/** Human-readable description of the detected meter's pulse & accent grouping. */
+fun meterSubdivisionLabel(timeSig: String): String {
+    val (num, den) = parseTimeSignature(timeSig)
+    return when ("$num/$den") {
+        "2/2" -> "Cut Time (2 half-note beats)"
+        "2/4" -> "Simple Duple (March 1–2)"
+        "3/4" -> "Simple Triple (Waltz 1–2–3)"
+        "4/4" -> "Simple Quadruple (Common 1–2–3–4)"
+        "5/4" -> "Asymmetric Quintuple (3+2)"
+        "6/4" -> "Compound Duple / Wide (3+3)"
+        "3/8" -> "Simple Triple Eighth (1–2–3)"
+        "5/8" -> "Asymmetric (3+2 eighths)"
+        "6/8" -> "Compound Duple (2×3 eighths)"
+        "7/8" -> "Asymmetric (2+2+3 eighths)"
+        "9/8" -> "Compound Triple (3×3 eighths)"
+        "12/8" -> "Compound Quadruple (4×3 eighths)"
+        else -> when {
+            den == 8 && num % 3 == 0 -> "Compound (${num / 3}×3 eighths)"
+            den == 8 -> "Asymmetric ($num eighths)"
+            else -> "Meter ($num/$den)"
+        }
+    }
+}
+
+/** Beat-ruler tick positions as fractions (0..1) inside a measure according to its time signature. */
+fun measureTickFractionsFor(timeSig: String): List<Double> {
+    val (num, den) = parseTimeSignature(timeSig)
+    return when ("$num/$den") {
+        "6/8" -> listOf(0.5)
+        "9/8" -> listOf(1.0 / 3.0, 2.0 / 3.0)
+        "12/8" -> listOf(0.25, 0.5, 0.75)
+        "5/4" -> listOf(0.2, 0.4, 0.6, 0.8)
+        "5/8" -> listOf(3.0 / 5.0)
+        "7/8" -> listOf(2.0 / 7.0, 4.0 / 7.0)
+        "2/2" -> listOf(0.5)
+        else -> {
+            val count = if (den == 8 && num % 3 == 0) num / 3 else num
+            if (count <= 1) emptyList() else (1 until count).map { it.toDouble() / count.toDouble() }
+        }
+    }
+}
+
+/**
+ * Returns the engraving beam-group index for a beat offset within a measure so eighth/sixteenth notes
+ * beam strictly according to standard music notation for the detected time signature:
+ * - Compound (6/8, 9/8, 12/8): groups of 3 eighths (1.5 quarter beats)
+ * - 5/4: grouped 3+2
+ * - 7/8: grouped 2+2+3
+ * - 5/8: grouped 3+2
+ * - Simple (2/4, 3/4, 4/4, 2/2): per beat (1.0 quarter beat)
+ */
+fun beamGroupIndexFor(beatInMeasure: Double, timeSig: String): Int {
+    val (num, den) = parseTimeSignature(timeSig)
+    val b = beatInMeasure.coerceAtLeast(0.0)
+    return when ("$num/$den") {
+        "6/8", "9/8", "12/8", "3/8" -> (b / 1.5).toInt()
+        "5/4" -> if (b < 3.0) 0 else 1
+        "5/8" -> if (b < 1.5) 0 else 1
+        "7/8" -> when {
+            b < 1.0 -> 0
+            b < 2.0 -> 1
+            else -> 2
+        }
+        "2/2" -> (b / 2.0).toInt()
+        else -> if (den == 8 && num % 3 == 0) (b / 1.5).toInt() else b.toInt()
+    }
+}
+
+/** Adaptive measures-per-system for full PDF & vertical sheet layout so wide meters never cramp. */
+fun measuresPerSystemFor(timeSig: String): Int {
+    val bpm = beatsPerMeasureFor(timeSig)
+    return when {
+        bpm >= 4.5 -> 2
+        bpm >= 3.25 && parseTimeSignature(timeSig).second == 8 -> 3
+        timeSig.trim() == "6/8" -> 3
+        else -> 4
+    }
+}
+
+/**
+ * Heuristic meter detector used as a safeguard/fallback when AI time signature is missing or invalid.
+ * Evaluates strong bass/chord downbeat alignment across standard meters.
+ */
+fun inferTimeSignatureFromNotes(notes: List<NoteEvent>): String {
+    if (notes.size < 4) return "4/4"
+    val candidates = listOf("4/4", "3/4", "6/8", "12/8", "5/4", "7/8", "2/4")
+    val bassNotes = notes.filter { it.hand == "LH" || it.pitchMidi < 56 }.ifEmpty { notes }
+    val maxBeat = notes.maxOfOrNull { it.startBeat + it.durationBeats } ?: return "4/4"
+    if (maxBeat < 3.0) return "4/4"
+
+    var bestMeter = "4/4"
+    var bestScore = Double.NEGATIVE_INFINITY
+    for (meter in candidates) {
+        val mLen = beatsPerMeasureFor(meter)
+        val isCompound = meter == "6/8" || meter == "12/8"
+        var downbeatHits = 0.0
+        var totalWeight = 0.0
+        for (n in bassNotes) {
+            val pos = ((n.startBeat % mLen) + mLen) % mLen
+            val distFromBar = minOf(pos, mLen - pos)
+            val w = (n.velocity / 100.0) * (1.0 + n.durationBeats * 0.25)
+            totalWeight += w
+            if (distFromBar <= 0.14) downbeatHits += w
+            else if (isCompound && kotlin.math.abs(pos - 1.5) <= 0.14) downbeatHits += w * 0.5
+        }
+        val ratio = if (totalWeight > 0.0) downbeatHits / totalWeight else 0.0
+        // Slight prior preference for common meters when scores tie tightly
+        val prior = when (meter) {
+            "4/4" -> 0.04
+            "3/4", "6/8" -> 0.025
+            "12/8" -> 0.015
+            else -> 0.0
+        }
+        val score = ratio + prior
+        if (score > bestScore) {
+            bestScore = score
+            bestMeter = meter
+        }
+    }
+    return bestMeter
 }
 
 fun parseSafeHttpUrl(raw: String): String? {

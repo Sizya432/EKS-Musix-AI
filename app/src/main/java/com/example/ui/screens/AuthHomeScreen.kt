@@ -162,7 +162,7 @@ fun AuthHomeScreen(
             Spacer(Modifier.height(10.dp))
 
             Text(
-                text = "AI Music Studio & Global Conservatory",
+                text = strings.authTagline,
                 style = MaterialTheme.typography.titleMedium,
                 color = StudioTeal,
                 textAlign = TextAlign.Center
@@ -202,7 +202,7 @@ fun AuthHomeScreen(
                             color = ChampagneGoldBright
                         )
                         Text(
-                            text = "Transcribe any audio or link.\n88-key roll, MIDI, WAV & engraved scores.",
+                            text = strings.authHeroSubtitle,
                             style = MaterialTheme.typography.titleMedium,
                             color = IvoryText
                         )
@@ -225,7 +225,7 @@ fun AuthHomeScreen(
                 )
             } else {
                 Text(
-                    text = "Your 7-day free trial from install has ended — sign in to subscribe for limitless transcription.",
+                    text = strings.authExpiredNotice,
                     style = MaterialTheme.typography.bodyMedium,
                     color = CrimsonAlert,
                     textAlign = TextAlign.Center
@@ -246,13 +246,13 @@ fun AuthHomeScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = "Register & Start Your 7-Day Free Trial",
+                    text = strings.authRegisterTitle,
                     style = MaterialTheme.typography.headlineMedium,
                     color = IvoryText,
                     textAlign = TextAlign.Center
                 )
                 Text(
-                    text = "Instant full access to AI transcription, 88-key piano roll, MIDI/WAV downloads, Concert Engraving sheets, and every Academy masterclass.",
+                    text = strings.authRegisterSubtitle,
                     style = MaterialTheme.typography.bodyMedium,
                     color = ParchmentMuted,
                     textAlign = TextAlign.Center
@@ -331,7 +331,7 @@ fun AuthHomeScreen(
                 ) {
                     Icon(Icons.Filled.AccountBalanceWallet, contentDescription = null, tint = ChampagneGoldBright)
                     Text(
-                        text = "Subscription Terms & Payment",
+                        text = strings.authTermsTitle,
                         style = MaterialTheme.typography.titleLarge,
                         color = IvoryText
                     )
