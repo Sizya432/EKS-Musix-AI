@@ -292,9 +292,9 @@ fun SettingsScreen(
             Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = ChampagneGoldBright)
             Column(modifier = Modifier.weight(1f)) {
                 Text("Preview EKS Logo Pop-Up", style = MaterialTheme.typography.titleMedium, color = IvoryText)
-                Text("View the startup crest with instruments & left-turned E", style = MaterialTheme.typography.bodyMedium, color = ParchmentMuted)
+                Text("View the official EKS Music startup logo pop-up", style = MaterialTheme.typography.bodyMedium, color = ParchmentMuted)
             }
-            ReversedEksWordmark(fontSize = 18.sp, color = ChampagneGold)
+            com.example.ui.components.EksCrestLogo(size = 34.dp)
         }
 
         // Admin Console Shortcut (visible only to Admin email)

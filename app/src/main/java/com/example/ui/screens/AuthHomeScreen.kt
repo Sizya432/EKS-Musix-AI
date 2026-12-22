@@ -140,11 +140,13 @@ fun AuthHomeScreen(
 
             Spacer(Modifier.height(8.dp))
 
-            EksCrestLogo(size = 148.dp)
+            EksCrestLogo(
+                size = 176.dp,
+                modifier = Modifier.widthIn(max = 320.dp)
+            )
 
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(10.dp))
 
-            ReversedEksWordmark(fontSize = 36.sp, color = ChampagneGoldBright)
             Text(
                 text = "AI Music Studio & Global Conservatory",
                 style = MaterialTheme.typography.titleMedium,
@@ -320,10 +322,10 @@ fun AuthHomeScreen(
                         modifier = Modifier.weight(1f)
                     )
                 }
-                FeatureBullet(Icons.Filled.AutoAwesome, "Full-length transcription of entire uploads (Premium / Trial)")
+                FeatureBullet(Icons.Filled.AutoAwesome, "Limitless full-length transcription during 7-day trial & paid Premium")
                 FeatureBullet(Icons.Filled.MusicNote, "Download 44.1 kHz playback-only WAV, MIDI & engraved PDF/XML")
                 FeatureBullet(Icons.Filled.School, "Multi-genre Academy with interactive playable diagrams & sound")
-                FeatureBullet(Icons.Filled.CheckCircle, "After 7 days, unpaid accounts preview first 20s only (payment required to download)")
+                FeatureBullet(Icons.Filled.CheckCircle, "After 7 days without paying, transcription is limited to the first 10s only")
             }
 
             Spacer(Modifier.height(24.dp))

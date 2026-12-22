@@ -287,7 +287,7 @@ class EksRepository(
                 "timeSignature" to record.timeSignature.take(12),
                 "tempoBpm" to record.tempoBpm.coerceIn(30L, 300L),
                 "genre" to record.genre.take(55),
-                "durationSeconds" to record.durationSeconds.coerceIn(0.0, 3600.0),
+                "durationSeconds" to record.durationSeconds.coerceIn(0.0, 14400.0),
                 "previewOnly" to record.previewOnly,
                 "instruments" to record.instruments.take(20),
                 "chords" to record.chords.take(60),
@@ -459,6 +459,50 @@ class EksRepository(
     }
 
     // --- ADMIN ACTIONS ---
+    suspend fun fetchAdminSecurityLock(): Result<AdminSecurityLock?> {
+        val path = "admin_security/lock"
+        return try {
+            requireAdmin()
+            val snap = db.document(path).get().await()
+            if (!snap.exists()) return Result.success(null)
+            val lock = snap.toObject(AdminSecurityLock::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            Result.success(lock?.takeIf { it.passwordHash.isNotBlank() && it.salt.isNotBlank() })
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveAdminPassword(hashed: AdminPasswordHasher.HashedPassword): Result<AdminSecurityLock> {
+        val path = "admin_security/lock"
+        return try {
+            requireAdmin()
+            val payload = mapOf(
+                "passwordHash" to hashed.passwordHash,
+                "salt" to hashed.salt,
+                "iterations" to hashed.iterations,
+                "algorithm" to hashed.algorithm,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.document(path).set(payload).await()
+            Result.success(
+                AdminSecurityLock(
+                    passwordHash = hashed.passwordHash,
+                    salt = hashed.salt,
+                    iterations = hashed.iterations,
+                    algorithm = hashed.algorithm
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun saveAppSettings(settings: AppSettings): Result<Unit> {
         val path = "app_config/settings"
         return try {

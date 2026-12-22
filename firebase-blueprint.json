@@ -127,6 +127,19 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "title", "sourceLabel", "sourceType", "keySignature", "timeSignature", "tempoBpm", "genre", "durationSeconds", "previewOnly", "instruments", "chords", "practiceTips", "notes", "createdAt", "updatedAt"]
+    },
+    "AdminSecurityLock": {
+      "title": "AdminSecurityLock",
+      "description": "Salted PBKDF2 password hash guarding owner Admin Console access in addition to verified Google Sign-In.",
+      "type": "object",
+      "properties": {
+        "passwordHash": { "type": "string", "description": "Base64-encoded derived key hash." },
+        "salt": { "type": "string", "description": "Base64-encoded random 16-byte salt." },
+        "iterations": { "type": "integer", "description": "PBKDF2 iteration count (100000-500000)." },
+        "algorithm": { "type": "string", "enum": ["PBKDF2WithHmacSHA256", "PBKDF2WithHmacSHA1"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["passwordHash", "salt", "iterations", "updatedAt"]
     }
   },
   "firestore": {
@@ -153,6 +166,10 @@
     "/payment_submissions/{submissionId}": {
       "schema": { "$ref": "#/entities/PaymentSubmission" },
       "description": "User Airtel Money / Telebirr payment confirmations awaiting admin verification."
+    },
+    "/admin_security/{docId}": {
+      "schema": { "$ref": "#/entities/AdminSecurityLock" },
+      "description": "Strictly admin-only salted password lock document protecting the Administration Console."
     }
   }
 }

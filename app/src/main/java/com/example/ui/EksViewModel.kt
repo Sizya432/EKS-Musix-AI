@@ -16,6 +16,8 @@ import com.example.audio.WavExporter
 import com.example.data.AcademyCatalog
 import com.example.data.AcademyLesson
 import com.example.data.AccessStatus
+import com.example.data.AdminPasswordHasher
+import com.example.data.AdminSecurityLock
 import com.example.data.AiMusicRepository
 import com.example.data.AiTaskState
 import com.example.data.AppSettings
@@ -49,6 +51,20 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private const val TAG = "EksViewModel"
+
+private const val MAX_ADMIN_ATTEMPTS = 5
+private const val ADMIN_LOCKOUT_MS = 60_000L
+
+sealed interface AdminLockState {
+    data object Checking : AdminLockState
+    data object NeedsSetup : AdminLockState
+    data class Locked(
+        val failedAttempts: Int = 0,
+        val lockedUntilMs: Long = 0L,
+        val errorMessage: String? = null
+    ) : AdminLockState
+    data object Unlocked : AdminLockState
+}
 
 data class PendingExport(
     val fileName: String,
@@ -183,6 +199,15 @@ class EksViewModel(
 
     private val _lastCreatedCode = MutableStateFlow<String?>(null)
     val lastCreatedCode: StateFlow<String?> = _lastCreatedCode.asStateFlow()
+
+    private val _adminLockState = MutableStateFlow<AdminLockState>(AdminLockState.Checking)
+    val adminLockState: StateFlow<AdminLockState> = _adminLockState.asStateFlow()
+
+    private val _adminLockBusy = MutableStateFlow(false)
+    val adminLockBusy: StateFlow<Boolean> = _adminLockBusy.asStateFlow()
+
+    private var cachedAdminLock: AdminSecurityLock? = null
+    private var adminLockLoaded = false
 
     init {
         viewModelScope.launch {
@@ -324,10 +349,10 @@ class EksViewModel(
                 val limitSec = if (access.hasFullAccess) null else access.previewLimitSeconds
                 val langName = LocalizationManager.languageByCode(_selectedLanguageCode.value).name
                 _aiState.value = AiTaskState.Loading(
-                    if (limitSec != null) "Transcribing first ${limitSec}s preview (upgrade to Premium for full upload)…"
+                    if (limitSec != null) "Transcribing first ${limitSec}s preview (trial ended — upgrade for limitless transcription)…"
                     else {
                         val durLabel = durationSec?.let { " (${it.toInt()}s)" }.orEmpty()
-                        "Premium full-length transcription$durLabel in progress…"
+                        "Limitless full-length transcription$durLabel in progress…"
                     }
                 )
                 val record = aiRepository.transcribeMedia(
@@ -617,9 +642,197 @@ class EksViewModel(
         }
     }
 
-    // --- ADMIN OPERATIONS (OWNER ONLY) ---
-    fun adminSaveSettings(updated: AppSettings) {
+    // --- ADMIN SECURITY LOCK (OWNER + PASSWORD) ---
+    fun loadAdminLockState(forceRefresh: Boolean = false) {
         if (!isAdmin) return
+        if (_adminLockState.value is AdminLockState.Unlocked && !forceRefresh) return
+        if (adminLockLoaded && !forceRefresh && _adminLockState.value !is AdminLockState.Checking) return
+        viewModelScope.launch {
+            if (_adminLockState.value !is AdminLockState.Unlocked) {
+                _adminLockState.value = AdminLockState.Checking
+            }
+            repository.fetchAdminSecurityLock()
+                .onSuccess { lock ->
+                    cachedAdminLock = lock
+                    adminLockLoaded = true
+                    if (_adminLockState.value !is AdminLockState.Unlocked) {
+                        _adminLockState.value = if (lock == null) {
+                            AdminLockState.NeedsSetup
+                        } else {
+                            AdminLockState.Locked()
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    adminLockLoaded = false
+                    _adminLockState.value = AdminLockState.Locked(
+                        errorMessage = err.localizedMessage ?: "Unable to check admin password lock. Retry."
+                    )
+                }
+        }
+    }
+
+    fun setupAdminPassword(password: String, confirmPassword: String) {
+        if (!isAdmin) return
+        if (cachedAdminLock != null) {
+            _adminLockState.value = AdminLockState.Locked(errorMessage = "Admin password already exists. Enter it to unlock.")
+            return
+        }
+        val minLen = AdminPasswordHasher.MIN_ADMIN_PASSWORD_LENGTH
+        if (password.length < minLen) {
+            showToast("Password must be at least $minLen characters.")
+            return
+        }
+        if (password != confirmPassword) {
+            showToast("Passwords do not match.")
+            return
+        }
+        viewModelScope.launch {
+            _adminLockBusy.value = true
+            try {
+                val hashed = withContext(Dispatchers.Default) {
+                    AdminPasswordHasher.createHash(password)
+                }
+                repository.saveAdminPassword(hashed)
+                    .onSuccess { saved ->
+                        cachedAdminLock = saved
+                        adminLockLoaded = true
+                        _adminLockState.value = AdminLockState.Unlocked
+                        showToast("Admin password created & console unlocked!")
+                    }
+                    .onFailure { err ->
+                        showToast(err.localizedMessage ?: "Failed to save admin password.")
+                    }
+            } finally {
+                _adminLockBusy.value = false
+            }
+        }
+    }
+
+    fun unlockAdminConsole(password: String) {
+        if (!isAdmin) return
+        val lock = cachedAdminLock
+        if (lock == null) {
+            loadAdminLockState(forceRefresh = true)
+            return
+        }
+        val current = _adminLockState.value as? AdminLockState.Locked ?: AdminLockState.Locked()
+        val now = System.currentTimeMillis()
+        if (current.lockedUntilMs > now) {
+            val secs = ((current.lockedUntilMs - now) / 1000L) + 1L
+            _adminLockState.value = current.copy(errorMessage = "Too many wrong attempts. Try again in ${secs}s.")
+            return
+        }
+        if (password.isEmpty()) {
+            _adminLockState.value = current.copy(errorMessage = "Enter your admin password.")
+            return
+        }
+        viewModelScope.launch {
+            _adminLockBusy.value = true
+            try {
+                val valid = withContext(Dispatchers.Default) {
+                    AdminPasswordHasher.verify(password, lock)
+                }
+                if (valid) {
+                    _adminLockState.value = AdminLockState.Unlocked
+                    showToast("Admin console unlocked.")
+                } else {
+                    val attempts = current.failedAttempts + 1
+                    if (attempts >= MAX_ADMIN_ATTEMPTS) {
+                        _adminLockState.value = AdminLockState.Locked(
+                            failedAttempts = 0,
+                            lockedUntilMs = System.currentTimeMillis() + ADMIN_LOCKOUT_MS,
+                            errorMessage = "Too many wrong attempts. Locked for 60 seconds."
+                        )
+                    } else {
+                        val remaining = MAX_ADMIN_ATTEMPTS - attempts
+                        _adminLockState.value = AdminLockState.Locked(
+                            failedAttempts = attempts,
+                            lockedUntilMs = 0L,
+                            errorMessage = "Incorrect password. $remaining attempt(s) left before cooldown."
+                        )
+                    }
+                }
+            } finally {
+                _adminLockBusy.value = false
+            }
+        }
+    }
+
+    fun changeAdminPassword(
+        currentPassword: String,
+        newPassword: String,
+        confirmNewPassword: String,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        if (!requireAdminUnlocked()) {
+            onComplete(false)
+            return
+        }
+        val lock = cachedAdminLock ?: run {
+            showToast("Reload Admin Console first.")
+            onComplete(false)
+            return
+        }
+        val minLen = AdminPasswordHasher.MIN_ADMIN_PASSWORD_LENGTH
+        if (newPassword.length < minLen) {
+            showToast("New password must be at least $minLen characters.")
+            onComplete(false)
+            return
+        }
+        if (newPassword != confirmNewPassword) {
+            showToast("New passwords do not match.")
+            onComplete(false)
+            return
+        }
+        viewModelScope.launch {
+            _adminLockBusy.value = true
+            try {
+                val validCurrent = withContext(Dispatchers.Default) {
+                    AdminPasswordHasher.verify(currentPassword, lock)
+                }
+                if (!validCurrent) {
+                    showToast("Current password is incorrect.")
+                    onComplete(false)
+                    return@launch
+                }
+                val newHashed = withContext(Dispatchers.Default) {
+                    AdminPasswordHasher.createHash(newPassword)
+                }
+                repository.saveAdminPassword(newHashed)
+                    .onSuccess { saved ->
+                        cachedAdminLock = saved
+                        showToast("Admin password updated securely!")
+                        onComplete(true)
+                    }
+                    .onFailure { err ->
+                        showToast(err.localizedMessage ?: "Failed to update password.")
+                        onComplete(false)
+                    }
+            } finally {
+                _adminLockBusy.value = false
+            }
+        }
+    }
+
+    fun lockAdminConsole() {
+        if (!isAdmin) return
+        _adminLockState.value = if (cachedAdminLock != null) AdminLockState.Locked() else AdminLockState.NeedsSetup
+        showToast("Admin console locked.")
+    }
+
+    private fun requireAdminUnlocked(): Boolean {
+        if (!isAdmin) return false
+        if (_adminLockState.value !is AdminLockState.Unlocked) {
+            showToast("Unlock Admin Console with your password first.")
+            return false
+        }
+        return true
+    }
+
+    // --- ADMIN OPERATIONS (OWNER + PASSWORD REQUIRED) ---
+    fun adminSaveSettings(updated: AppSettings) {
+        if (!requireAdminUnlocked()) return
         viewModelScope.launch {
             repository.saveAppSettings(updated)
                 .onSuccess { showToast("Subscription settings & payment terms updated live!") }
@@ -628,7 +841,7 @@ class EksViewModel(
     }
 
     fun adminAddPaymentMethod(method: PaymentMethodConfig) {
-        if (!isAdmin) return
+        if (!requireAdminUnlocked()) return
         val name = method.name.trim()
         val number = method.number.trim()
         if (name.length < 2 || number.length < 4) {
@@ -647,7 +860,7 @@ class EksViewModel(
     }
 
     fun adminRemovePaymentMethod(methodId: String) {
-        if (!isAdmin) return
+        if (!requireAdminUnlocked()) return
         val current = appSettings.value
         val updatedList = current.resolvedPaymentMethods().filterNot { it.id == methodId }
         if (updatedList.isEmpty()) {
@@ -666,7 +879,7 @@ class EksViewModel(
         offerSpanHours: Long,
         label: String
     ) {
-        if (!isAdmin) return
+        if (!requireAdminUnlocked()) return
         viewModelScope.launch {
             repository.createBonusCode(
                 prefix = prefix,
@@ -698,7 +911,7 @@ class EksViewModel(
         spanHours: Long,
         message: String
     ) {
-        if (!isAdmin) return
+        if (!requireAdminUnlocked()) return
         viewModelScope.launch {
             repository.toggleAutoBonusCampaign(
                 currentSettings = appSettings.value,
@@ -714,7 +927,7 @@ class EksViewModel(
     }
 
     fun adminToggleCodeActive(code: String, active: Boolean) {
-        if (!isAdmin) return
+        if (!requireAdminUnlocked()) return
         viewModelScope.launch {
             repository.setBonusCodeActive(code, active)
                 .onSuccess { showToast(if (active) "$code enabled" else "$code disabled") }
@@ -723,7 +936,7 @@ class EksViewModel(
     }
 
     fun adminReviewPayment(submission: PaymentSubmission, approve: Boolean) {
-        if (!isAdmin) return
+        if (!requireAdminUnlocked()) return
         viewModelScope.launch {
             repository.reviewPaymentSubmission(submission, approve, appSettings.value.planDurationDays)
                 .onSuccess {
@@ -735,6 +948,8 @@ class EksViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        _adminLockState.value = AdminLockState.Locked()
+        cachedAdminLock = null
         PianoSynthEngine.stop()
     }
 }

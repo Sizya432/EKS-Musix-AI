@@ -21,8 +21,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 private const val TAG = "AiMusicRepo"
-private const val PRIMARY_TIMEOUT_MS = 45_000L
-private const val FALLBACK_TIMEOUT_MS = 65_000L
+private const val PRIMARY_TIMEOUT_MS = 60_000L
+private const val FALLBACK_TIMEOUT_MS = 90_000L
 private const val MAX_INLINE_BYTES = 14 * 1024 * 1024 // keep safely under 20MB inline limit
 
 private val TRANSIENT_HTTP_REGEX = Regex("\\b(?:429|503|504)\\b")
@@ -184,15 +184,15 @@ class AiMusicRepository {
         mediaDurationSeconds: Double? = null
     ): TranscriptionRecord {
         val durationInstruction = if (maxSecondsLimit != null) {
-            "IMPORTANT: This user is on the expired preview tier. Transcribe ONLY the first $maxSecondsLimit seconds and cap durationSeconds to <= $maxSecondsLimit.0. Return 24 to 56 accurate notes strictly within that window."
+            "IMPORTANT: This user's 1-week free trial has ended without an active Premium plan. Transcribe STRICTLY the first $maxSecondsLimit seconds ONLY and cap durationSeconds to <= $maxSecondsLimit.0. Ignore everything after ${maxSecondsLimit}.0s. Return 16 to 36 accurate notes strictly within 0.0s..${maxSecondsLimit}.0s."
         } else {
             val durHint = if (mediaDurationSeconds != null && mediaDurationSeconds > 2.0) {
                 val secs = String.format(java.util.Locale.US, "%.1f", mediaDurationSeconds)
                 "The uploaded media is approximately $secs seconds long. Transcribe the ENTIRE recording from 0.0s all the way to ${secs}s without cutting it short — cover intro, verse, chorus, bridge, and outro with accurate timing and set durationSeconds close to $secs."
             } else {
-                "Transcribe the ENTIRE piece from start to finish (all sections — intro, verse, chorus, bridge, and ending) without truncating early."
+                "Transcribe the ENTIRE piece from start to finish with NO artificial time limit (all sections — intro, verse, chorus, bridge, and ending) without truncating early."
             }
-            "PREMIUM FULL-LENGTH TRANSCRIPTION: $durHint Produce up to 360 expressive polyphonic notes (RH melody + LH chords/bass) spanning the complete song timeline accurately."
+            "LIMITLESS FULL-LENGTH TRANSCRIPTION (1-WEEK TRIAL / PREMIUM): $durHint Produce up to 420 expressive polyphonic notes (RH melody + LH chords/bass) spanning the complete song timeline accurately."
         }
 
         val supportedInlineMime = mimeType?.lowercase()?.takeIf {
@@ -274,7 +274,7 @@ class AiMusicRepository {
         } ?: 16.0
         val rawDur = obj.optDouble("durationSeconds", inferredFromNotes)
             .let { d -> maxOf(d, inferredFromNotes, mediaDurationSeconds ?: 0.0) }
-            .coerceIn(4.0, 3600.0)
+            .coerceIn(4.0, 14400.0)
         val finalDur = if (maxSecondsLimit != null) minOf(rawDur, maxSecondsLimit.toDouble()) else rawDur
 
         return TranscriptionRecord(

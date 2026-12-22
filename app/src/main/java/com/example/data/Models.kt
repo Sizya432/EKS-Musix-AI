@@ -12,7 +12,7 @@ const val DEFAULT_TELEBIRR_PRICE_BIRR = 2200L
 const val DEFAULT_AIRTEL_NUMBER = "+255666583748"
 const val DEFAULT_TELEBIRR_NUMBER = "+251906566137"
 const val DEFAULT_TRIAL_DAYS = 7L
-const val DEFAULT_EXPIRED_PREVIEW_SECONDS = 20L
+const val DEFAULT_EXPIRED_PREVIEW_SECONDS = 10L
 const val DEFAULT_SHARE_MESSAGE = "Check out EKS Music — AI full-length music transcription, 88-key piano roll with 44.1 kHz playback & WAV export, engraved sheet music, and an interactive music academy!"
 
 @Keep
@@ -163,6 +163,16 @@ data class AppSettings(
 
 @Keep
 @IgnoreExtraProperties
+data class AdminSecurityLock(
+    val passwordHash: String = "",
+    val salt: String = "",
+    val iterations: Long = 120_000L,
+    val algorithm: String = "PBKDF2WithHmacSHA256",
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
 data class BonusCode(
     @DocumentId val id: String = "",
     val code: String = "",
@@ -290,7 +300,7 @@ fun computeAccessStatus(
             isTrialActive = true,
             trialDaysRemaining = 7,
             trialHoursRemaining = 0,
-            previewLimitSeconds = settings.expiredPreviewSeconds.toInt(),
+            previewLimitSeconds = Int.MAX_VALUE,
             badgeLabel = "7D FREE TRIAL"
         )
     }

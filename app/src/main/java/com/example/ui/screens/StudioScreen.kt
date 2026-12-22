@@ -152,6 +152,7 @@ fun StudioScreen(
                         color = IvoryText,
                         modifier = Modifier.weight(1f)
                     )
+                    MetaBadge("${access.previewLimitSeconds}s MAX", CrimsonAlert)
                 }
             }
 
@@ -233,8 +234,8 @@ fun StudioScreen(
                         Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            if (access.hasFullAccess) "${strings.uploadMedia} • Full Length (Premium)"
-                            else "${strings.uploadMedia} • First ${access.previewLimitSeconds}s Preview",
+                            if (access.hasFullAccess) "${strings.uploadMedia} • Limitless (Trial/Premium)"
+                            else "${strings.uploadMedia} • First ${access.previewLimitSeconds}s Only",
                             style = MaterialTheme.typography.labelLarge
                         )
                     }
@@ -509,6 +510,7 @@ fun StudioScreen(
             isPlaying = isPlaying,
             previewOnly = !access.hasFullAccess || record.previewOnly,
             onPlayToggle = { viewModel.togglePlayback() },
+            previewLimitSeconds = if (access.hasFullAccess) 10 else access.previewLimitSeconds,
             liveScoreActive = if (subTab == StudioSubTab.SHEET) true else pinLiveScore,
             onLiveScoreToggle = {
                 if (subTab != StudioSubTab.SHEET) {

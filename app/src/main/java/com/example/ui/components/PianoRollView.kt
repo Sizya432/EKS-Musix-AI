@@ -92,6 +92,7 @@ fun BottomPianoRollDock(
     previewOnly: Boolean,
     onPlayToggle: () -> Unit,
     modifier: Modifier = Modifier,
+    previewLimitSeconds: Int = 10,
     liveScoreActive: Boolean = false,
     onLiveScoreToggle: (() -> Unit)? = null
 ) {
@@ -144,7 +145,7 @@ fun BottomPianoRollDock(
                 }
                 Column {
                     Text(
-                        text = if (previewOnly) "88-KEY ROLL • 20s PREVIEW" else "88-KEY FULL PIANO ROLL",
+                        text = if (previewOnly) "88-KEY ROLL • ${previewLimitSeconds}s PREVIEW" else "88-KEY FULL PIANO ROLL",
                         style = MaterialTheme.typography.labelMedium,
                         color = ChampagneGold,
                         fontSize = 10.sp

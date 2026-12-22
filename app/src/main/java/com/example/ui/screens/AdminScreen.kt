@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -24,10 +26,16 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -38,7 +46,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -50,11 +60,17 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.AdminPasswordHasher
+import com.example.data.DEFAULT_EXPIRED_PREVIEW_SECONDS
 import com.example.data.DEFAULT_SHARE_MESSAGE
 import com.example.data.PaymentMethodConfig
 import com.example.data.parseSafeHttpUrl
+import com.example.ui.AdminLockState
 import com.example.ui.EksViewModel
 import com.example.ui.components.ShareTarget
 import com.example.ui.components.launchAppShare
@@ -69,6 +85,7 @@ import com.example.ui.theme.ObsidianSurfaceHigh
 import com.example.ui.theme.ObsidianVoid
 import com.example.ui.theme.ParchmentMuted
 import com.example.ui.theme.StudioTeal
+import kotlinx.coroutines.delay
 
 @Composable
 fun AdminScreen(
@@ -96,11 +113,36 @@ fun AdminScreen(
 
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val lockState by viewModel.adminLockState.collectAsStateWithLifecycle()
+    val lockBusy by viewModel.adminLockBusy.collectAsStateWithLifecycle()
+
+    LaunchedEffect(Unit) {
+        viewModel.loadAdminLockState()
+    }
+
+    if (lockState !is AdminLockState.Unlocked) {
+        AdminPasswordGate(
+            lockState = lockState,
+            busy = lockBusy,
+            onSetupPassword = { pwd, confirm -> viewModel.setupAdminPassword(pwd, confirm) },
+            onUnlock = { pwd -> viewModel.unlockAdminConsole(pwd) },
+            onRetryLoad = { viewModel.loadAdminLockState(forceRefresh = true) }
+        )
+        return
+    }
+
     val settings by viewModel.appSettings.collectAsStateWithLifecycle()
     val bonusCodes by viewModel.adminBonusCodes.collectAsStateWithLifecycle()
     val payments by viewModel.adminPayments.collectAsStateWithLifecycle()
     val lastCode by viewModel.lastCreatedCode.collectAsStateWithLifecycle()
     val methods = remember(settings) { settings.resolvedPaymentMethods() }
+
+    // Change Admin Password inline card state
+    var showChangePassword by remember { mutableStateOf(false) }
+    var currentAdminPwd by remember { mutableStateOf("") }
+    var newAdminPwd by remember { mutableStateOf("") }
+    var confirmAdminPwd by remember { mutableStateOf("") }
+    var showPwdText by remember { mutableStateOf(false) }
 
     // App Sharing & APK Download Link
     var apkUrlText by remember(settings.apkDownloadUrl) { mutableStateOf(settings.apkDownloadUrl) }
@@ -148,15 +190,31 @@ fun AdminScreen(
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(Icons.Filled.AdminPanelSettings, contentDescription = null, tint = ChampagneGoldBright)
-            Column {
-                Text("Administration Console", style = MaterialTheme.typography.headlineLarge, color = IvoryText)
-                Text(
-                    "Owner-only controls • Dynamic payment methods, auto discount/free codes & verification",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = ParchmentMuted
-                )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Filled.AdminPanelSettings, contentDescription = null, tint = ChampagneGoldBright)
+                Column {
+                    Text("Administration Console", style = MaterialTheme.typography.headlineLarge, color = IvoryText)
+                    Text(
+                        "Owner + Password Protected • Live settings, codes & payments",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = ParchmentMuted
+                    )
+                }
+            }
+            IconButton(
+                onClick = { viewModel.lockAdminConsole() },
+                modifier = Modifier.testTag("admin_lock_console_button")
+            ) {
+                Icon(Icons.Filled.Lock, contentDescription = "Lock Admin Console", tint = ChampagneGoldBright)
             }
         }
 
@@ -330,7 +388,7 @@ fun AdminScreen(
                     viewModel.adminSaveSettings(
                         settings.copy(
                             planDurationDays = planDaysText.toLongOrNull()?.coerceAtLeast(1L) ?: 30L,
-                            expiredPreviewSeconds = previewSecText.toLongOrNull()?.coerceIn(5L, 120L) ?: 20L,
+                            expiredPreviewSeconds = previewSecText.toLongOrNull()?.coerceIn(5L, 120L) ?: DEFAULT_EXPIRED_PREVIEW_SECONDS,
                             paymentTerms = termsText
                         )
                     )
@@ -777,6 +835,312 @@ fun AdminScreen(
             }
         }
 
+        // 6. Admin Password Security
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(ObsidianSurface)
+                .border(1.dp, StudioTeal.copy(alpha = 0.5f), RoundedCornerShape(18.dp))
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Filled.Security, contentDescription = null, tint = StudioTeal)
+                    Column {
+                        Text("Admin Password Security", style = MaterialTheme.typography.titleLarge, color = StudioTeal)
+                        Text(
+                            "Protected by verified Google account + salted PBKDF2 password.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = ParchmentMuted
+                        )
+                    }
+                }
+                OutlinedButton(
+                    onClick = { showChangePassword = !showChangePassword },
+                    modifier = Modifier.height(48.dp).testTag("admin_toggle_change_password")
+                ) {
+                    Text(if (showChangePassword) "Hide" else "Change", color = ChampagneGoldBright)
+                }
+            }
+
+            AnimatedVisibility(visible = showChangePassword) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val vis = if (showPwdText) VisualTransformation.None else PasswordVisualTransformation()
+                    OutlinedTextField(
+                        value = currentAdminPwd,
+                        onValueChange = { currentAdminPwd = it },
+                        label = { Text("Current Password") },
+                        singleLine = true,
+                        visualTransformation = vis,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        trailingIcon = {
+                            IconButton(onClick = { showPwdText = !showPwdText }) {
+                                Icon(
+                                    if (showPwdText) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                    contentDescription = if (showPwdText) "Hide passwords" else "Show passwords",
+                                    tint = ParchmentMuted
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("admin_current_password_input")
+                    )
+                    OutlinedTextField(
+                        value = newAdminPwd,
+                        onValueChange = { newAdminPwd = it },
+                        label = { Text("New Password (min ${AdminPasswordHasher.MIN_ADMIN_PASSWORD_LENGTH} chars)") },
+                        singleLine = true,
+                        visualTransformation = vis,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        modifier = Modifier.fillMaxWidth().testTag("admin_new_password_input")
+                    )
+                    OutlinedTextField(
+                        value = confirmAdminPwd,
+                        onValueChange = { confirmAdminPwd = it },
+                        label = { Text("Confirm New Password") },
+                        singleLine = true,
+                        visualTransformation = vis,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        modifier = Modifier.fillMaxWidth().testTag("admin_confirm_new_password_input")
+                    )
+                    Button(
+                        onClick = {
+                            viewModel.changeAdminPassword(currentAdminPwd, newAdminPwd, confirmAdminPwd) { ok ->
+                                if (ok) {
+                                    currentAdminPwd = ""
+                                    newAdminPwd = ""
+                                    confirmAdminPwd = ""
+                                    showChangePassword = false
+                                }
+                            }
+                        },
+                        enabled = !lockBusy &&
+                            currentAdminPwd.isNotEmpty() &&
+                            newAdminPwd.length >= AdminPasswordHasher.MIN_ADMIN_PASSWORD_LENGTH &&
+                            newAdminPwd == confirmAdminPwd,
+                        colors = ButtonDefaults.buttonColors(containerColor = StudioTeal, contentColor = ObsidianVoid),
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("admin_update_password_button")
+                    ) {
+                        Text(if (lockBusy) "Updating..." else "Update Admin Password")
+                    }
+                }
+            }
+        }
+
         Spacer(Modifier.height(20.dp))
+    }
+}
+
+@Composable
+private fun AdminPasswordGate(
+    lockState: AdminLockState,
+    busy: Boolean,
+    onSetupPassword: (String, String) -> Unit,
+    onUnlock: (String) -> Unit,
+    onRetryLoad: () -> Unit
+) {
+    var password by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    val lockedUntil = (lockState as? AdminLockState.Locked)?.lockedUntilMs ?: 0L
+    LaunchedEffect(lockedUntil) {
+        if (lockedUntil > System.currentTimeMillis()) {
+            while (System.currentTimeMillis() < lockedUntil) {
+                nowMs = System.currentTimeMillis()
+                delay(1000L)
+            }
+            nowMs = System.currentTimeMillis()
+        }
+    }
+    val remainingLockSecs = if (lockedUntil > nowMs) ((lockedUntil - nowMs) / 1000L) + 1L else 0L
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(22.dp))
+                .background(ObsidianSurface)
+                .border(1.dp, ChampagneGold.copy(alpha = 0.55f), RoundedCornerShape(22.dp))
+                .padding(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Icon(
+                imageVector = if (lockState is AdminLockState.NeedsSetup) Icons.Filled.Security else Icons.Filled.Lock,
+                contentDescription = "Admin security lock",
+                tint = ChampagneGoldBright,
+                modifier = Modifier.size(44.dp)
+            )
+
+            when (lockState) {
+                AdminLockState.Checking -> {
+                    Text(
+                        "Checking Security Lock...",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = IvoryText,
+                        textAlign = TextAlign.Center
+                    )
+                    CircularProgressIndicator(color = ChampagneGold, modifier = Modifier.size(28.dp))
+                }
+
+                AdminLockState.NeedsSetup -> {
+                    Text(
+                        "Create Your Admin Password",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = ChampagneGoldBright,
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        "Set a private password for Administration settings so even if someone knows your email, they cannot access or change your controls. Stored only as a salted PBKDF2 hash.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = ParchmentMuted,
+                        textAlign = TextAlign.Center
+                    )
+                    val vis = if (showPassword) VisualTransformation.None else PasswordVisualTransformation()
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = { Text("New Admin Password (min ${AdminPasswordHasher.MIN_ADMIN_PASSWORD_LENGTH} chars)") },
+                        singleLine = true,
+                        visualTransformation = vis,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        trailingIcon = {
+                            IconButton(onClick = { showPassword = !showPassword }) {
+                                Icon(
+                                    if (showPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                    contentDescription = if (showPassword) "Hide password" else "Show password",
+                                    tint = ParchmentMuted
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("admin_setup_password_input")
+                    )
+                    OutlinedTextField(
+                        value = confirmPassword,
+                        onValueChange = { confirmPassword = it },
+                        label = { Text("Confirm Admin Password") },
+                        singleLine = true,
+                        visualTransformation = vis,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        modifier = Modifier.fillMaxWidth().testTag("admin_setup_confirm_input")
+                    )
+                    if (confirmPassword.isNotEmpty() && password != confirmPassword) {
+                        Text("Passwords do not match.", style = MaterialTheme.typography.bodySmall, color = CrimsonAlert)
+                    }
+                    Button(
+                        onClick = { onSetupPassword(password, confirmPassword) },
+                        enabled = !busy &&
+                            password.length >= AdminPasswordHasher.MIN_ADMIN_PASSWORD_LENGTH &&
+                            password == confirmPassword,
+                        colors = ButtonDefaults.buttonColors(containerColor = ChampagneGold, contentColor = ObsidianVoid),
+                        modifier = Modifier.fillMaxWidth().height(50.dp).testTag("admin_setup_submit_button")
+                    ) {
+                        if (busy) {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), color = ObsidianVoid, strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Filled.LockOpen, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Save Password & Unlock")
+                        }
+                    }
+                }
+
+                is AdminLockState.Locked -> {
+                    Text(
+                        "Admin Console Locked",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = IvoryText,
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        "Enter your personal admin password to continue.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = ParchmentMuted,
+                        textAlign = TextAlign.Center
+                    )
+                    val vis = if (showPassword) VisualTransformation.None else PasswordVisualTransformation()
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = { Text("Admin Password") },
+                        singleLine = true,
+                        enabled = !busy && remainingLockSecs == 0L,
+                        visualTransformation = vis,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        trailingIcon = {
+                            IconButton(onClick = { showPassword = !showPassword }) {
+                                Icon(
+                                    if (showPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                    contentDescription = if (showPassword) "Hide password" else "Show password",
+                                    tint = ParchmentMuted
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("admin_unlock_password_input")
+                    )
+                    if (remainingLockSecs > 0L) {
+                        Text(
+                            "Too many wrong attempts. Try again in ${remainingLockSecs}s.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = CrimsonAlert,
+                            textAlign = TextAlign.Center
+                        )
+                    } else if (!lockState.errorMessage.isNullOrBlank()) {
+                        Text(
+                            lockState.errorMessage,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = CrimsonAlert,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            val entered = password
+                            password = ""
+                            onUnlock(entered)
+                        },
+                        enabled = !busy && remainingLockSecs == 0L && password.isNotEmpty(),
+                        colors = ButtonDefaults.buttonColors(containerColor = ChampagneGold, contentColor = ObsidianVoid),
+                        modifier = Modifier.fillMaxWidth().height(50.dp).testTag("admin_unlock_submit_button")
+                    ) {
+                        if (busy) {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), color = ObsidianVoid, strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Filled.LockOpen, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Unlock Console")
+                        }
+                    }
+                    if (lockState.errorMessage?.contains("Unable to check", ignoreCase = true) == true) {
+                        OutlinedButton(
+                            onClick = onRetryLoad,
+                            modifier = Modifier.fillMaxWidth().height(48.dp)
+                        ) {
+                            Text("Retry Connection", color = StudioTeal)
+                        }
+                    }
+                }
+
+                AdminLockState.Unlocked -> Unit
+            }
+        }
     }
 }

@@ -161,7 +161,7 @@ service cloud.firestore {
         data.timeSignature is string && data.timeSignature.size() <= 16 &&
         data.tempoBpm is int && data.tempoBpm >= 30 && data.tempoBpm <= 300 &&
         data.genre is string && data.genre.size() <= 60 &&
-        data.durationSeconds is number && data.durationSeconds >= 0 && data.durationSeconds <= 3600 &&
+        data.durationSeconds is number && data.durationSeconds >= 0 && data.durationSeconds <= 14400 &&
         data.previewOnly is bool &&
         isBoundedStringList(data.instruments, 24) &&
         isBoundedStringList(data.chords, 64) &&
@@ -176,6 +176,19 @@ service cloud.firestore {
     match /admins/{adminUid} {
       allow get: if isSignedIn() && request.auth.uid == adminUid;
       allow list, create, update, delete: if false;
+    }
+
+    match /admin_security/{docId} {
+      allow get: if isAdmin() && isValidId(docId);
+      allow list, delete: if false;
+      allow create, update: if isAdmin() && isValidId(docId) &&
+        incoming().keys().hasAll(['passwordHash', 'salt', 'iterations', 'updatedAt']) &&
+        incoming().keys().hasOnly(['passwordHash', 'salt', 'iterations', 'algorithm', 'updatedAt']) &&
+        incoming().passwordHash is string && incoming().passwordHash.size() >= 32 && incoming().passwordHash.size() <= 128 &&
+        incoming().salt is string && incoming().salt.size() >= 16 && incoming().salt.size() <= 64 &&
+        incoming().iterations is int && incoming().iterations >= 100000 && incoming().iterations <= 500000 &&
+        (!('algorithm' in incoming()) || (incoming().algorithm in ['PBKDF2WithHmacSHA256', 'PBKDF2WithHmacSHA1'])) &&
+        isValidTimestamp(incoming().updatedAt);
     }
 
     match /users/{userId} {

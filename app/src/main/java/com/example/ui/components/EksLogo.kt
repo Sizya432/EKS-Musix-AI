@@ -21,10 +21,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -112,49 +116,35 @@ fun ReversedEksWordmark(
 }
 
 /**
- * Full ornate EKS logo crest combining the generated musical instrument wreath
- * with the mathematically exact mirrored E monogram inside the center medallion.
+ * Official EKS Music logo ("EKS — Ensemble of Keyboards and Sound")
+ * rendered at its native 3:2 ratio on pure black with a subtle champagne-gold border.
  */
 @Composable
 fun EksCrestLogo(
-    size: Dp = 200.dp,
+    size: Dp = 160.dp,
     modifier: Modifier = Modifier
 ) {
-    val wordmarkSize = (size.value * 0.185f).sp
+    val cornerRadius = (size.value * 0.11f).coerceIn(6f, 20f).dp
     Box(
         modifier = modifier
-            .size(size)
-            .clip(CircleShape)
+            .height(size)
+            .aspectRatio(1.5f)
+            .clip(RoundedCornerShape(cornerRadius))
+            .background(Color(0xFF010101))
             .border(
-                width = 1.5.dp,
-                brush = Brush.sweepGradient(listOf(ChampagneGold, StudioTeal, ChampagneGoldBright, ChampagneGold)),
-                shape = CircleShape
-            ),
+                width = if (size >= 100.dp) 1.5.dp else 1.dp,
+                brush = Brush.linearGradient(listOf(ChampagneGold, ChampagneGoldBright, StudioTeal.copy(alpha = 0.7f), ChampagneGold)),
+                shape = RoundedCornerShape(cornerRadius)
+            )
+            .padding((size.value * 0.025f).coerceIn(1f, 5f).dp),
         contentAlignment = Alignment.Center
     ) {
         Image(
-            painter = painterResource(id = R.drawable.img_splash_crest),
-            contentDescription = "EKS musical instruments crest",
-            contentScale = ContentScale.Crop,
+            painter = painterResource(id = R.drawable.eks_logo_official),
+            contentDescription = "EKS Ensemble of Keyboards and Sound official logo",
+            contentScale = ContentScale.Fit,
             modifier = Modifier.fillMaxSize()
         )
-        Box(
-            modifier = Modifier
-                .size(size * 0.44f)
-                .clip(CircleShape)
-                .background(
-                    Brush.radialGradient(
-                        listOf(ObsidianSurface.copy(alpha = 0.96f), ObsidianVoid.copy(alpha = 0.98f))
-                    )
-                )
-                .border(1.dp, ChampagneGold.copy(alpha = 0.7f), CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            ReversedEksWordmark(
-                fontSize = wordmarkSize,
-                color = ChampagneGoldBright
-            )
-        }
     }
 }
 
@@ -170,16 +160,32 @@ fun EksMiniBadge(
             .clip(RoundedCornerShape(14.dp))
             .background(ObsidianSurface)
             .border(1.dp, ChampagneGold.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
-            .padding(horizontal = 10.dp, vertical = 4.dp),
+            .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        EksCrestLogo(size = 34.dp)
+        Box(
+            modifier = Modifier
+                .width(48.dp)
+                .height(32.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(Color(0xFF010101))
+                .border(0.75.dp, ChampagneGold.copy(alpha = 0.65f), RoundedCornerShape(6.dp))
+                .padding(1.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.eks_logo_official),
+                contentDescription = "EKS Music logo",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
         Column {
             Text(
-                text = "MUSIC",
+                text = "EKS MUSIC",
                 style = MaterialTheme.typography.labelMedium,
-                color = ChampagneGold,
+                color = ChampagneGoldBright,
                 fontSize = 10.sp
             )
             Text(
@@ -263,24 +269,45 @@ fun EksStartupSplashPopup(
                     Box(contentAlignment = Alignment.Center) {
                         Box(
                             modifier = Modifier
-                                .size(258.dp)
-                                .clip(CircleShape)
+                                .widthIn(max = 360.dp)
+                                .fillMaxWidth()
+                                .aspectRatio(1.42f)
+                                .clip(RoundedCornerShape(28.dp))
                                 .background(
                                     Brush.radialGradient(
                                         listOf(
-                                            ChampagneGold.copy(alpha = glowAlpha * 0.55f),
-                                            StudioTeal.copy(alpha = glowAlpha * 0.2f),
+                                            ChampagneGold.copy(alpha = glowAlpha * 0.50f),
+                                            StudioTeal.copy(alpha = glowAlpha * 0.16f),
                                             Color.Transparent
                                         )
                                     )
                                 )
                         )
-                        EksCrestLogo(size = 224.dp)
+                        Box(
+                            modifier = Modifier
+                                .widthIn(max = 330.dp)
+                                .fillMaxWidth()
+                                .aspectRatio(1.5f)
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(Color(0xFF010101))
+                                .border(
+                                    width = 1.5.dp,
+                                    brush = Brush.linearGradient(listOf(ChampagneGold, ChampagneGoldBright, ChampagneGold)),
+                                    shape = RoundedCornerShape(20.dp)
+                                )
+                                .padding(4.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Image(
+                                painter = painterResource(id = R.drawable.eks_logo_official),
+                                contentDescription = "EKS Ensemble of Keyboards and Sound official logo",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
                     }
 
-                    Spacer(modifier = Modifier.height(24.dp))
-
-                    ReversedEksWordmark(fontSize = 40.sp, color = ChampagneGoldBright)
+                    Spacer(modifier = Modifier.height(20.dp))
 
                     Text(
                         text = "AI TRANSCRIPTION • ENGRAVED SCORES • GLOBAL ACADEMY",
