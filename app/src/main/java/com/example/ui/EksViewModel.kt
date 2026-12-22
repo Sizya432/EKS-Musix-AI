@@ -1,0 +1,660 @@
+package com.example.ui
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.util.Log
+import androidx.core.content.FileProvider
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.audio.LessonVideoExporter
+import com.example.audio.MidiExporter
+import com.example.audio.PianoSynthEngine
+import com.example.audio.SheetMusicExporter
+import com.example.audio.WavExporter
+import com.example.data.AcademyCatalog
+import com.example.data.AcademyLesson
+import com.example.data.AccessStatus
+import com.example.data.AiMusicRepository
+import com.example.data.AiTaskState
+import com.example.data.AppSettings
+import com.example.data.BOOTSTRAPPED_ADMIN_EMAIL
+import com.example.data.BonusCode
+import com.example.data.EksRepository
+import com.example.data.LocalizationManager
+import com.example.data.MusicTab
+import com.example.data.NoteEvent
+import com.example.data.PaymentSubmission
+import com.example.data.QuizQuestion
+import com.example.data.TranscriptionRecord
+import com.example.data.UserProfile
+import com.example.data.computeAccessStatus
+import com.example.data.parseSafeHttpUrl
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private const val TAG = "EksViewModel"
+
+data class PendingExport(
+    val fileName: String,
+    val mimeType: String,
+    val bytes: ByteArray
+)
+
+class EksViewModel(
+    private val repository: EksRepository,
+    private val aiRepository: AiMusicRepository,
+    val currentUserId: String,
+    val userEmail: String?
+) : ViewModel() {
+
+    val isAdmin: Boolean = userEmail.equals(BOOTSTRAPPED_ADMIN_EMAIL, ignoreCase = true)
+
+    private val _activeTab = MutableStateFlow(MusicTab.STUDIO)
+    val activeTab: StateFlow<MusicTab> = _activeTab.asStateFlow()
+
+    private val _selectedLanguageCode = MutableStateFlow("en")
+    val selectedLanguageCode: StateFlow<String> = _selectedLanguageCode.asStateFlow()
+
+    private val _toastMessage = MutableStateFlow<String?>(null)
+    val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
+
+    private val _pendingExport = MutableSharedFlow<PendingExport>(extraBufferCapacity = 1)
+    val pendingExport = _pendingExport.asSharedFlow()
+
+    private val _aiState = MutableStateFlow<AiTaskState>(AiTaskState.Idle)
+    val aiState: StateFlow<AiTaskState> = _aiState.asStateFlow()
+
+    private val _tutorAnswer = MutableStateFlow<String?>(null)
+    val tutorAnswer: StateFlow<String?> = _tutorAnswer.asStateFlow()
+
+    private val _tutorLoading = MutableStateFlow(false)
+    val tutorLoading: StateFlow<Boolean> = _tutorLoading.asStateFlow()
+
+    private val _generatedQuiz = MutableStateFlow<List<QuizQuestion>?>(null)
+    val generatedQuiz: StateFlow<List<QuizQuestion>?> = _generatedQuiz.asStateFlow()
+
+    private val _quizGenerating = MutableStateFlow(false)
+    val quizGenerating: StateFlow<Boolean> = _quizGenerating.asStateFlow()
+
+    private val _isPlaying = MutableStateFlow(false)
+    val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
+
+    private val _playheadBeat = MutableStateFlow(0.0)
+    val playheadBeat: StateFlow<Double> = _playheadBeat.asStateFlow()
+
+    private val _activeTranscription = MutableStateFlow(
+        TranscriptionRecord(
+            userId = currentUserId,
+            title = "Nocturne in C — Studio Preview",
+            sourceLabel = "Built-in Conservatory Demo",
+            sourceType = "demo",
+            keySignature = "C Major",
+            timeSignature = "4/4",
+            tempoBpm = 112L,
+            genre = "Classical",
+            durationSeconds = 10.5,
+            previewOnly = false,
+            instruments = listOf("Grand Piano", "Chamber Strings"),
+            chords = listOf("C", "Am", "F", "G7"),
+            practiceTips = listOf(
+                "Upload any local audio/video file or paste a social link to transcribe with AI.",
+                "Every score automatically detects time signature, key, tempo, and chord symbols.",
+                "Tap any of the 88 piano keys at the bottom to preview pitches interactively."
+            ),
+            notes = AcademyCatalog.starterTranscriptionNotes.map { it.toMap() }
+        )
+    )
+    val activeTranscription: StateFlow<TranscriptionRecord> = _activeTranscription.asStateFlow()
+
+    val userProfile: StateFlow<UserProfile?> = repository.observeUserProfile(currentUserId)
+        .catch { e ->
+            if (e is CancellationException && e.cause == null) throw e
+            Log.w(TAG, "Profile stream error", e)
+            emit(null)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
+
+    val appSettings: StateFlow<AppSettings> = repository.observeAppSettings()
+        .catch { e ->
+            if (e is CancellationException && e.cause == null) throw e
+            emit(AppSettings())
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), AppSettings())
+
+    val accessStatus: StateFlow<AccessStatus> = combine(userProfile, appSettings) { prof, settings ->
+        computeAccessStatus(prof, settings, userEmail)
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000L),
+        computeAccessStatus(null, AppSettings(), userEmail)
+    )
+
+    val savedTranscriptions: StateFlow<List<TranscriptionRecord>> = repository.observeTranscriptions(currentUserId)
+        .catch { e ->
+            if (e is CancellationException && e.cause == null) throw e
+            emit(emptyList())
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val myPayments: StateFlow<List<PaymentSubmission>> = repository.observeMyPayments(currentUserId)
+        .catch { e ->
+            if (e is CancellationException && e.cause == null) throw e
+            emit(emptyList())
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val adminPayments: StateFlow<List<PaymentSubmission>> = if (isAdmin) {
+        repository.observeAllPaymentsForAdmin()
+            .catch { e ->
+                if (e is CancellationException && e.cause == null) throw e
+                emit(emptyList())
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+    } else {
+        MutableStateFlow(emptyList())
+    }
+
+    val adminBonusCodes: StateFlow<List<BonusCode>> = if (isAdmin) {
+        repository.observeBonusCodesForAdmin()
+            .catch { e ->
+                if (e is CancellationException && e.cause == null) throw e
+                emit(emptyList())
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+    } else {
+        MutableStateFlow(emptyList())
+    }
+
+    private val _lastCreatedCode = MutableStateFlow<String?>(null)
+    val lastCreatedCode: StateFlow<String?> = _lastCreatedCode.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            repository.ensureUserProfile()
+                .onSuccess { prof ->
+                    if (prof.preferredLanguageCode.isNotBlank()) {
+                        _selectedLanguageCode.value = prof.preferredLanguageCode
+                    }
+                }
+                .onFailure { e ->
+                    Log.w(TAG, "Failed to initialize user profile: ${e.message}")
+                }
+        }
+        viewModelScope.launch {
+            userProfile.collect { prof ->
+                if (prof != null && prof.preferredLanguageCode.isNotBlank()) {
+                    _selectedLanguageCode.value = prof.preferredLanguageCode
+                }
+            }
+        }
+    }
+
+    fun selectTab(tab: MusicTab) {
+        _activeTab.value = tab
+    }
+
+    fun clearToast() {
+        _toastMessage.value = null
+    }
+
+    fun showToast(msg: String) {
+        _toastMessage.value = msg
+    }
+
+    fun setLanguage(code: String) {
+        _selectedLanguageCode.value = code
+        viewModelScope.launch {
+            repository.updatePreferredLanguage(code)
+            val lang = LocalizationManager.languageByCode(code)
+            showToast("Language updated to ${lang.nativeName}")
+        }
+    }
+
+    fun loadTranscription(record: TranscriptionRecord) {
+        stopPlayback()
+        _activeTranscription.value = record
+        _activeTab.value = MusicTab.STUDIO
+        showToast("Loaded \"${record.title}\"")
+    }
+
+    fun togglePlayback(notes: List<NoteEvent>? = null, bpm: Int? = null, startBeat: Double? = null) {
+        if (_isPlaying.value) {
+            stopPlayback()
+            return
+        }
+        val targetNotes = notes ?: _activeTranscription.value.noteEvents()
+        val targetBpm = bpm ?: _activeTranscription.value.tempoBpm.toInt()
+        val maxBeat = targetNotes.maxOfOrNull { it.startBeat + it.durationBeats } ?: 0.0
+        val requestedBeat = (startBeat ?: _playheadBeat.value).coerceAtLeast(0.0)
+        val safeStartBeat = if (requestedBeat >= maxBeat - 0.1) 0.0 else requestedBeat
+        val access = accessStatus.value
+        val maxSec = if (!access.hasFullAccess) access.previewLimitSeconds.toDouble() else null
+        _playheadBeat.value = safeStartBeat
+        _isPlaying.value = true
+        PianoSynthEngine.startPlayback(
+            notes = targetNotes,
+            tempoBpm = targetBpm,
+            startBeatOffset = safeStartBeat,
+            maxSeconds = maxSec,
+            onBeatUpdate = { beat -> _playheadBeat.value = beat },
+            onComplete = { _isPlaying.value = false }
+        )
+    }
+
+    fun seekPlaybackToBeat(beat: Double, notes: List<NoteEvent>? = null, bpm: Int? = null) {
+        val targetNotes = notes ?: _activeTranscription.value.noteEvents()
+        val targetBpm = bpm ?: _activeTranscription.value.tempoBpm.toInt()
+        val maxBeat = targetNotes.maxOfOrNull { it.startBeat + it.durationBeats } ?: 0.0
+        val clamped = beat.coerceIn(0.0, maxOf(0.0, maxBeat - 0.05))
+        _playheadBeat.value = clamped
+        if (_isPlaying.value) {
+            val access = accessStatus.value
+            val maxSec = if (!access.hasFullAccess) access.previewLimitSeconds.toDouble() else null
+            PianoSynthEngine.startPlayback(
+                notes = targetNotes,
+                tempoBpm = targetBpm,
+                startBeatOffset = clamped,
+                maxSeconds = maxSec,
+                onBeatUpdate = { updated -> _playheadBeat.value = updated },
+                onComplete = { _isPlaying.value = false }
+            )
+        }
+    }
+
+    fun stopPlayback() {
+        PianoSynthEngine.stop()
+        _isPlaying.value = false
+        _playheadBeat.value = 0.0
+    }
+
+    fun transcribeLocalUri(context: Context, uri: Uri, displayName: String, mimeType: String?, userNotes: String) {
+        viewModelScope.launch {
+            _aiState.value = AiTaskState.Loading("Reading media & preparing AI analysis…")
+            try {
+                val bytes = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                        val maxRead = 14 * 1024 * 1024 + 1
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(16 * 1024)
+                        var total = 0
+                        while (true) {
+                            val r = stream.read(buf)
+                            if (r <= 0) break
+                            total += r
+                            if (total > maxRead) break
+                            out.write(buf, 0, r)
+                        }
+                        if (total <= 14 * 1024 * 1024) out.toByteArray() else null
+                    }
+                }
+                val access = accessStatus.value
+                val limitSec = if (access.hasFullAccess) null else access.previewLimitSeconds
+                val langName = LocalizationManager.languageByCode(_selectedLanguageCode.value).name
+                _aiState.value = AiTaskState.Loading(
+                    if (limitSec != null) "AI transcribing first ${limitSec}s (free preview mode)…"
+                    else "AI transcribing melody, chords & auto time signature…"
+                )
+                val record = aiRepository.transcribeMedia(
+                    userId = currentUserId,
+                    sourceLabel = displayName,
+                    sourceType = "local",
+                    mediaBytes = bytes,
+                    mimeType = mimeType,
+                    userNotes = userNotes,
+                    languageName = langName,
+                    maxSecondsLimit = limitSec
+                )
+                stopPlayback()
+                _activeTranscription.value = record
+                _aiState.value = AiTaskState.Success(
+                    "Transcribed \"${record.title}\" (${record.timeSignature} • ${record.keySignature} • ${record.tempoBpm} BPM)"
+                )
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "AI transcription timed out", e)
+                _aiState.value = AiTaskState.Error("Transcription timed out. Please try a shorter clip or retry.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Local media transcription failed", e)
+                _aiState.value = AiTaskState.Error(e.localizedMessage ?: "Transcription failed.")
+            }
+        }
+    }
+
+    fun transcribeSocialLink(rawUrl: String, userNotes: String) {
+        val safeUrl = parseSafeHttpUrl(rawUrl)
+        if (safeUrl == null) {
+            _aiState.value = AiTaskState.Error("Enter a valid http(s) link from YouTube, TikTok, Instagram, SoundCloud, etc.")
+            return
+        }
+        viewModelScope.launch {
+            val access = accessStatus.value
+            val limitSec = if (access.hasFullAccess) null else access.previewLimitSeconds
+            val langName = LocalizationManager.languageByCode(_selectedLanguageCode.value).name
+            _aiState.value = AiTaskState.Loading("Analyzing social link & generating piano roll…")
+            try {
+                val record = aiRepository.transcribeMedia(
+                    userId = currentUserId,
+                    sourceLabel = safeUrl,
+                    sourceType = "social",
+                    mediaBytes = null,
+                    mimeType = null,
+                    userNotes = userNotes,
+                    languageName = langName,
+                    maxSecondsLimit = limitSec
+                )
+                stopPlayback()
+                _activeTranscription.value = record
+                _aiState.value = AiTaskState.Success(
+                    "Generated arrangement for link (${record.timeSignature} • ${record.keySignature} • ${record.tempoBpm} BPM)"
+                )
+            } catch (e: TimeoutCancellationException) {
+                _aiState.value = AiTaskState.Error("AI analysis timed out. Please retry.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Social transcription failed", e)
+                _aiState.value = AiTaskState.Error(e.localizedMessage ?: "Link analysis failed.")
+            }
+        }
+    }
+
+    fun saveCurrentTranscription() {
+        viewModelScope.launch {
+            val rec = _activeTranscription.value
+            repository.saveTranscription(rec)
+                .onSuccess { showToast("Saved \"${rec.title}\" to your cloud library!") }
+                .onFailure { showToast(it.localizedMessage ?: "Failed to save project.") }
+        }
+    }
+
+    fun deleteTranscription(id: String) {
+        viewModelScope.launch {
+            repository.deleteTranscription(id)
+                .onSuccess { showToast("Removed from library.") }
+                .onFailure { showToast(it.localizedMessage ?: "Failed to delete.") }
+        }
+    }
+
+    private fun requireDownloadAccess(): Boolean {
+        return if (accessStatus.value.hasFullAccess) {
+            true
+        } else {
+            showToast("Trial ended. Activate Premium (${appSettings.value.priceTzs} ${appSettings.value.currency}) to download.")
+            _activeTab.value = MusicTab.PREMIUM
+            false
+        }
+    }
+
+    fun exportWav(notes: List<NoteEvent>? = null, bpm: Int? = null, title: String? = null) {
+        if (!requireDownloadAccess()) return
+        val rec = _activeTranscription.value
+        val safeTitle = (title ?: rec.title).replace(Regex("[^a-zA-Z0-9_-]"), "_").take(36)
+        viewModelScope.launch {
+            showToast("Synthesizing piano-roll WAV audio…")
+            val bytes = withContext(Dispatchers.Default) {
+                WavExporter.exportPianoRollWav(notes ?: rec.noteEvents(), bpm ?: rec.tempoBpm.toInt())
+            }
+            _pendingExport.emit(PendingExport("${safeTitle}_piano_only.wav", "audio/wav", bytes))
+        }
+    }
+
+    fun exportMidi(notes: List<NoteEvent>? = null, bpm: Int? = null, timeSig: String? = null, title: String? = null) {
+        if (!requireDownloadAccess()) return
+        val rec = _activeTranscription.value
+        val t = title ?: rec.title
+        val safeTitle = t.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(36)
+        viewModelScope.launch {
+            val bytes = withContext(Dispatchers.Default) {
+                MidiExporter.exportToBytes(
+                    notes = notes ?: rec.noteEvents(),
+                    tempoBpm = bpm ?: rec.tempoBpm.toInt(),
+                    timeSignature = timeSig ?: rec.timeSignature,
+                    title = t
+                )
+            }
+            _pendingExport.emit(PendingExport("${safeTitle}.mid", "audio/midi", bytes))
+        }
+    }
+
+    fun exportSheetPdf(
+        title: String? = null,
+        subtitle: String? = null,
+        keySig: String? = null,
+        timeSig: String? = null,
+        bpm: Int? = null,
+        chords: List<String>? = null,
+        notes: List<NoteEvent>? = null
+    ) {
+        if (!requireDownloadAccess()) return
+        val rec = _activeTranscription.value
+        val t = title ?: rec.title
+        val safeTitle = t.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(36)
+        viewModelScope.launch {
+            showToast("Engraving Concert Standard PDF sheet…")
+            val bytes = withContext(Dispatchers.Default) {
+                SheetMusicExporter.exportPdfBytes(
+                    title = t,
+                    subtitle = subtitle ?: "EKS Music • ${rec.genre}",
+                    keySignature = keySig ?: rec.keySignature,
+                    timeSignature = timeSig ?: rec.timeSignature,
+                    tempoBpm = bpm ?: rec.tempoBpm.toInt(),
+                    chords = chords ?: rec.chords,
+                    notes = notes ?: rec.noteEvents()
+                )
+            }
+            _pendingExport.emit(PendingExport("${safeTitle}_score.pdf", "application/pdf", bytes))
+        }
+    }
+
+    fun exportMusicXml(title: String? = null, keySig: String? = null, timeSig: String? = null, bpm: Int? = null, notes: List<NoteEvent>? = null) {
+        if (!requireDownloadAccess()) return
+        val rec = _activeTranscription.value
+        val t = title ?: rec.title
+        val safeTitle = t.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(36)
+        viewModelScope.launch {
+            val bytes = withContext(Dispatchers.Default) {
+                SheetMusicExporter.exportMusicXml(
+                    title = t,
+                    keySignature = keySig ?: rec.keySignature,
+                    timeSignature = timeSig ?: rec.timeSignature,
+                    tempoBpm = bpm ?: rec.tempoBpm.toInt(),
+                    notes = notes ?: rec.noteEvents()
+                )
+            }
+            _pendingExport.emit(PendingExport("${safeTitle}.musicxml", "application/vnd.recordare.musicxml+xml", bytes))
+        }
+    }
+
+    fun exportLessonVideo(context: Context, lesson: AcademyLesson) {
+        if (!requireDownloadAccess()) return
+        viewModelScope.launch {
+            showToast("Rendering MP4 lesson video tutorial…")
+            val result = withContext(Dispatchers.Default) {
+                LessonVideoExporter.exportLessonMp4(context, lesson)
+            }
+            result.onSuccess { file ->
+                try {
+                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                    val share = Intent(Intent.ACTION_SEND).apply {
+                        type = "video/mp4"
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    context.startActivity(Intent.createChooser(share, "Save or Share Video Tutorial").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    showToast("Lesson video tutorial ready!")
+                } catch (e: Exception) {
+                    showToast("Video saved to cache, share failed: ${e.localizedMessage}")
+                }
+            }.onFailure { err ->
+                Log.w(TAG, "MP4 export unavailable on this device encoder; exporting score PDF fallback", err)
+                showToast("Device encoder unavailable — exporting engraved Lesson Sheet PDF instead.")
+                exportSheetPdf(
+                    title = lesson.title,
+                    subtitle = "Academy Lesson • ${lesson.genre} • ${lesson.instrument}",
+                    keySig = lesson.keySignature,
+                    timeSig = lesson.timeSignature,
+                    bpm = lesson.tempoBpm,
+                    chords = lesson.chords,
+                    notes = lesson.demoNotes
+                )
+            }
+        }
+    }
+
+    fun askAiTutor(question: String, lesson: AcademyLesson) {
+        viewModelScope.launch {
+            _tutorLoading.value = true
+            _tutorAnswer.value = null
+            try {
+                val langName = LocalizationManager.languageByCode(_selectedLanguageCode.value).name
+                val ans = aiRepository.askAcademyTutor(
+                    question = question,
+                    courseContext = "${lesson.title} (${lesson.genre}, ${lesson.instrument}, Key ${lesson.keySignature}, ${lesson.timeSignature})",
+                    languageName = langName
+                )
+                _tutorAnswer.value = ans
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _tutorAnswer.value = "AI Tutor error: ${e.localizedMessage ?: "Please retry."}"
+            } finally {
+                _tutorLoading.value = false
+            }
+        }
+    }
+
+    fun generateAiQuiz(lesson: AcademyLesson) {
+        viewModelScope.launch {
+            _quizGenerating.value = true
+            try {
+                val langName = LocalizationManager.languageByCode(_selectedLanguageCode.value).name
+                val qs = aiRepository.generateBonusQuiz(lesson.title, lesson.genre, langName)
+                if (qs.isNotEmpty()) {
+                    _generatedQuiz.value = qs
+                    showToast("AI generated ${qs.size} new quiz questions!")
+                } else {
+                    showToast("Could not generate quiz questions. Please retry.")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                showToast("AI quiz error: ${e.localizedMessage ?: "Please retry."}")
+            } finally {
+                _quizGenerating.value = false
+            }
+        }
+    }
+
+    fun clearGeneratedQuiz() {
+        _generatedQuiz.value = null
+    }
+
+    fun recordQuizCompletion(lessonId: String, scoreEarned: Long) {
+        viewModelScope.launch {
+            repository.recordLessonAndQuizProgress(lessonId, scoreEarned)
+                .onSuccess { showToast("Lesson complete! +$scoreEarned XP saved.") }
+                .onFailure { showToast("Progress sync failed: ${it.localizedMessage}") }
+        }
+    }
+
+    fun redeemBonusCode(code: String) {
+        viewModelScope.launch {
+            repository.redeemBonusCode(code)
+                .onSuccess { showToast(it) }
+                .onFailure { showToast(it.localizedMessage ?: "Could not redeem bonus code.") }
+        }
+    }
+
+    fun submitPayment(provider: String, phone: String, reference: String) {
+        viewModelScope.launch {
+            val amount = appSettings.value.priceTzs
+            repository.submitPayment(provider, phone, reference, amount)
+                .onSuccess { showToast("Payment reference submitted! Admin will verify shortly.") }
+                .onFailure { showToast(it.localizedMessage ?: "Submission failed.") }
+        }
+    }
+
+    // --- ADMIN OPERATIONS ---
+    fun adminSaveSettings(updated: AppSettings) {
+        viewModelScope.launch {
+            repository.saveAppSettings(updated)
+                .onSuccess { showToast("Subscription settings & payment terms updated live!") }
+                .onFailure { showToast(it.localizedMessage ?: "Failed to update settings.") }
+        }
+    }
+
+    fun adminGenerateCode(
+        prefix: String,
+        grantLifetime: Boolean,
+        grantDays: Long,
+        offerSpanHours: Long,
+        label: String
+    ) {
+        viewModelScope.launch {
+            repository.createBonusCode(
+                prefix = prefix,
+                grantLifetime = grantLifetime,
+                grantDays = grantDays,
+                offerSpanHours = offerSpanHours,
+                maxUses = if (grantLifetime) 5L else 500L,
+                label = label
+            ).onSuccess { code ->
+                _lastCreatedCode.value = code
+                showToast(
+                    if (grantLifetime) "Lifetime Premium Code created: $code"
+                    else "Bonus Code created: $code"
+                )
+            }.onFailure { showToast(it.localizedMessage ?: "Failed to generate code.") }
+        }
+    }
+
+    fun adminToggleAutoBonus(enabled: Boolean, grantDays: Long, spanHours: Long, message: String) {
+        viewModelScope.launch {
+            repository.toggleAutoBonusCampaign(
+                currentSettings = appSettings.value,
+                enabled = enabled,
+                grantDays = grantDays,
+                offerSpanHours = spanHours,
+                message = message
+            ).onSuccess { showToast(it) }
+                .onFailure { showToast(it.localizedMessage ?: "Failed to toggle auto bonus.") }
+        }
+    }
+
+    fun adminToggleCodeActive(code: String, active: Boolean) {
+        viewModelScope.launch {
+            repository.setBonusCodeActive(code, active)
+                .onSuccess { showToast(if (active) "$code enabled" else "$code disabled") }
+                .onFailure { showToast(it.localizedMessage ?: "Failed to update code.") }
+        }
+    }
+
+    fun adminReviewPayment(submission: PaymentSubmission, approve: Boolean) {
+        viewModelScope.launch {
+            repository.reviewPaymentSubmission(submission, approve, appSettings.value.planDurationDays)
+                .onSuccess {
+                    showToast(if (approve) "Approved & activated Premium for ${submission.userName}!" else "Payment rejected.")
+                }
+                .onFailure { showToast(it.localizedMessage ?: "Failed to review payment.") }
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        PianoSynthEngine.stop()
+    }
+}

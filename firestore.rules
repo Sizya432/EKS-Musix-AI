@@ -1,0 +1,269 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL HARDENED HELPERS ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        (request.auth.token.email == 'kelvin062007@gmail.com' && request.auth.token.email_verified == true) ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isBoundedStringList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is string);
+    }
+
+    // --- ENTITY VALIDATION HELPERS ---
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.displayName is string && data.displayName.size() <= 120 &&
+        data.email is string && data.email.size() <= 200 &&
+        data.preferredLanguageCode is string && data.preferredLanguageCode.size() >= 2 && data.preferredLanguageCode.size() <= 16 &&
+        data.subscriptionTier in ['trial', 'premium', 'lifetime', 'expired'] &&
+        data.trialStartedAtMs is int && data.trialStartedAtMs >= 0 &&
+        data.trialEndsAtMs is int && data.trialEndsAtMs >= 0 &&
+        data.subscriptionExpiresAtMs is int && data.subscriptionExpiresAtMs >= 0 &&
+        data.lifetimePremium is bool &&
+        (!('lastRedeemedCode' in data) || (data.lastRedeemedCode is string && data.lastRedeemedCode.size() <= 64)) &&
+        isBoundedStringList(data.completedLessonIds, 150) &&
+        data.quizScoreTotal is int && data.quizScoreTotal >= 0 && data.quizScoreTotal <= 10000000 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidBonusCodeRedemptionUpdate(userId) {
+      let code = incoming().lastRedeemedCode;
+      let codeDoc = get(/databases/$(database)/documents/bonus_codes/$(code)).data;
+      let redemptionPath = /databases/$(database)/documents/bonus_redemptions/$(userId + '_' + code);
+      return ('lastRedeemedCode' in incoming()) &&
+        isValidId(code) &&
+        codeDoc.active == true &&
+        (codeDoc.expiresAtMs == 0 || codeDoc.expiresAtMs >= request.time.toMillis()) &&
+        !exists(redemptionPath) &&
+        existsAfter(redemptionPath) &&
+        (
+          (codeDoc.grantLifetime == true && incoming().lifetimePremium == true && incoming().subscriptionTier == 'lifetime') ||
+          (codeDoc.grantLifetime == false &&
+            incoming().lifetimePremium == existing().lifetimePremium &&
+            incoming().subscriptionTier == (existing().lifetimePremium ? 'lifetime' : 'premium') &&
+            incoming().subscriptionExpiresAtMs <= request.time.toMillis() + (codeDoc.grantDays * 86400000) + 120000 +
+              (existing().subscriptionExpiresAtMs > request.time.toMillis() ? existing().subscriptionExpiresAtMs - request.time.toMillis() : 0))
+        ) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['lastRedeemedCode', 'lifetimePremium', 'subscriptionTier', 'subscriptionExpiresAtMs', 'updatedAt']);
+    }
+
+    function isValidAppSettings(data) {
+      return data.priceTzs is int && data.priceTzs >= 0 && data.priceTzs <= 100000000 &&
+        data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 16 &&
+        data.planDurationDays is int && data.planDurationDays >= 1 && data.planDurationDays <= 3650 &&
+        data.airtelNumber is string && data.airtelNumber.size() >= 3 && data.airtelNumber.size() <= 32 &&
+        data.telebirrNumber is string && data.telebirrNumber.size() >= 3 && data.telebirrNumber.size() <= 32 &&
+        data.paymentTerms is string && data.paymentTerms.size() <= 2000 &&
+        data.trialDays is int && data.trialDays >= 0 && data.trialDays <= 90 &&
+        data.expiredPreviewSeconds is int && data.expiredPreviewSeconds >= 5 && data.expiredPreviewSeconds <= 120 &&
+        data.autoBonusEnabled is bool &&
+        data.autoBonusCode is string && data.autoBonusCode.size() <= 64 &&
+        data.autoBonusGrantDays is int && data.autoBonusGrantDays >= 0 && data.autoBonusGrantDays <= 3650 &&
+        data.autoBonusOfferEndsAtMs is int && data.autoBonusOfferEndsAtMs >= 0 &&
+        data.autoBonusMessage is string && data.autoBonusMessage.size() <= 500 &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidBonusCode(data) {
+      return data.code is string && data.code.size() >= 3 && data.code.size() <= 64 &&
+        data.code.matches('^[A-Z0-9_\\-]+$') &&
+        data.active is bool &&
+        data.grantLifetime is bool &&
+        data.grantDays is int && data.grantDays >= 0 && data.grantDays <= 3650 &&
+        data.maxUses is int && data.maxUses >= 1 && data.maxUses <= 1000000 &&
+        data.label is string && data.label.size() <= 120 &&
+        data.expiresAtMs is int && data.expiresAtMs >= 0 &&
+        data.autoGenerated is bool &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidBonusRedemption(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.code is string && data.code.size() >= 3 && data.code.size() <= 64 &&
+        isValidId(data.code) &&
+        isValidTimestamp(data.createdAt);
+    }
+
+    function isValidPaymentSubmission(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.userEmail is string && data.userEmail.size() <= 200 &&
+        data.userName is string && data.userName.size() <= 120 &&
+        data.provider in ['Airtel Money', 'Telebirr'] &&
+        data.payerPhone is string && data.payerPhone.size() >= 5 && data.payerPhone.size() <= 32 &&
+        data.referenceCode is string && data.referenceCode.size() >= 3 && data.referenceCode.size() <= 80 &&
+        data.amountTzs is int && data.amountTzs >= 0 && data.amountTzs <= 100000000 &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidTranscription(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        data.sourceLabel is string && data.sourceLabel.size() <= 300 &&
+        data.sourceType in ['local', 'social', 'demo'] &&
+        data.keySignature is string && data.keySignature.size() <= 32 &&
+        data.timeSignature is string && data.timeSignature.size() <= 16 &&
+        data.tempoBpm is int && data.tempoBpm >= 30 && data.tempoBpm <= 300 &&
+        data.genre is string && data.genre.size() <= 60 &&
+        data.durationSeconds is number && data.durationSeconds >= 0 && data.durationSeconds <= 3600 &&
+        data.previewOnly is bool &&
+        isBoundedStringList(data.instruments, 24) &&
+        isBoundedStringList(data.chords, 64) &&
+        isBoundedStringList(data.practiceTips, 20) &&
+        data.notes is list && data.notes.size() <= 500 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    // --- COLLECTIONS ---
+
+    match /admins/{adminUid} {
+      allow get: if isSignedIn() && request.auth.uid == adminUid;
+      allow list, create, update, delete: if false;
+    }
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isSignedIn() && isValidId(userId) &&
+        request.auth.uid == userId &&
+        incoming().userId == request.auth.uid &&
+        incoming().keys().hasAll(['userId', 'displayName', 'email', 'preferredLanguageCode', 'subscriptionTier', 'trialStartedAtMs', 'trialEndsAtMs', 'subscriptionExpiresAtMs', 'lifetimePremium', 'completedLessonIds', 'quizScoreTotal', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'displayName', 'email', 'preferredLanguageCode', 'subscriptionTier', 'trialStartedAtMs', 'trialEndsAtMs', 'subscriptionExpiresAtMs', 'lifetimePremium', 'lastRedeemedCode', 'completedLessonIds', 'quizScoreTotal', 'createdAt', 'updatedAt']) &&
+        isValidUserProfile(incoming()) &&
+        (isAdmin() || (
+          incoming().subscriptionTier == 'trial' &&
+          incoming().lifetimePremium == false &&
+          incoming().subscriptionExpiresAtMs == 0 &&
+          incoming().trialEndsAtMs <= request.time.toMillis() + (7 * 86400000) + 120000
+        ));
+
+      allow update: if isSignedIn() && isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt && (
+          isAdmin() ||
+          (request.auth.uid == userId &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'preferredLanguageCode', 'completedLessonIds', 'quizScoreTotal', 'updatedAt'])) ||
+          (request.auth.uid == userId && isValidBonusCodeRedemptionUpdate(userId))
+        );
+
+      allow delete: if isAdmin() && isValidId(userId);
+
+      // User-scoped transcriptions subcollection
+      match /transcriptions/{transcriptionId} {
+        allow get: if isSignedIn() && isValidId(transcriptionId) && (request.auth.uid == userId || isAdmin());
+        allow list: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+
+        allow create: if isSignedIn() && isValidId(transcriptionId) &&
+          request.auth.uid == userId &&
+          incoming().userId == request.auth.uid &&
+          incoming().keys().hasAll(['userId', 'title', 'sourceLabel', 'sourceType', 'keySignature', 'timeSignature', 'tempoBpm', 'genre', 'durationSeconds', 'previewOnly', 'instruments', 'chords', 'practiceTips', 'notes', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'title', 'sourceLabel', 'sourceType', 'keySignature', 'timeSignature', 'tempoBpm', 'genre', 'durationSeconds', 'previewOnly', 'instruments', 'chords', 'practiceTips', 'notes', 'createdAt', 'updatedAt']) &&
+          isValidTranscription(incoming());
+
+        allow update: if isSignedIn() && isValidId(transcriptionId) &&
+          request.auth.uid == userId &&
+          isValidTranscription(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'keySignature', 'timeSignature', 'tempoBpm', 'notes', 'practiceTips', 'updatedAt']);
+
+        allow delete: if isSignedIn() && isValidId(transcriptionId) && (request.auth.uid == userId || isAdmin());
+      }
+    }
+
+    match /app_config/{docId} {
+      allow get: if isSignedIn() && isValidId(docId);
+      allow list: if isAdmin();
+      allow create: if isSignedIn() && isValidId(docId) && isAdmin() &&
+        incoming().keys().hasAll(['priceTzs', 'currency', 'planDurationDays', 'airtelNumber', 'telebirrNumber', 'paymentTerms', 'trialDays', 'expiredPreviewSeconds', 'autoBonusEnabled', 'autoBonusCode', 'autoBonusGrantDays', 'autoBonusOfferEndsAtMs', 'autoBonusMessage', 'updatedAt']) &&
+        incoming().keys().hasOnly(['priceTzs', 'currency', 'planDurationDays', 'airtelNumber', 'telebirrNumber', 'paymentTerms', 'trialDays', 'expiredPreviewSeconds', 'autoBonusEnabled', 'autoBonusCode', 'autoBonusGrantDays', 'autoBonusOfferEndsAtMs', 'autoBonusMessage', 'updatedAt']) &&
+        isValidAppSettings(incoming());
+      allow update: if isSignedIn() && isValidId(docId) && isValidAppSettings(incoming()) && isAdmin();
+      allow delete: if false;
+    }
+
+    match /bonus_codes/{codeId} {
+      // Users can look up a single exact code to validate/redeem, never list/scrape all codes.
+      allow get: if isSignedIn() && isValidId(codeId);
+      allow list: if isAdmin();
+      allow create: if isSignedIn() && isValidId(codeId) && isAdmin() &&
+        incoming().keys().hasAll(['code', 'active', 'grantLifetime', 'grantDays', 'maxUses', 'label', 'expiresAtMs', 'autoGenerated', 'createdBy', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['code', 'active', 'grantLifetime', 'grantDays', 'maxUses', 'label', 'expiresAtMs', 'autoGenerated', 'createdBy', 'createdAt', 'updatedAt']) &&
+        incoming().code == codeId &&
+        isValidBonusCode(incoming());
+      allow update: if isSignedIn() && isValidId(codeId) && isValidBonusCode(incoming()) && isAdmin() &&
+        incoming().code == existing().code &&
+        incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidId(codeId);
+    }
+
+    match /bonus_redemptions/{redemptionId} {
+      allow get: if isSignedIn() && isValidId(redemptionId) && (isAdmin() || resource.data.userId == request.auth.uid);
+      allow list: if isSignedIn() && (isAdmin() || resource.data.userId == request.auth.uid);
+      allow create: if isSignedIn() && isValidId(redemptionId) &&
+        incoming().keys().hasAll(['userId', 'code', 'createdAt']) &&
+        incoming().keys().hasOnly(['userId', 'code', 'createdAt']) &&
+        incoming().userId == request.auth.uid &&
+        redemptionId == request.auth.uid + '_' + incoming().code &&
+        isValidBonusRedemption(incoming()) &&
+        exists(/databases/$(database)/documents/bonus_codes/$(incoming().code));
+      allow update, delete: if isAdmin() && isValidId(redemptionId);
+    }
+
+    match /payment_submissions/{submissionId} {
+      allow get: if isSignedIn() && isValidId(submissionId) && (isAdmin() || resource.data.userId == request.auth.uid);
+      allow list: if isSignedIn() && (isAdmin() || resource.data.userId == request.auth.uid);
+      allow create: if isSignedIn() && isValidId(submissionId) &&
+        incoming().keys().hasAll(['userId', 'userEmail', 'userName', 'provider', 'payerPhone', 'referenceCode', 'amountTzs', 'status', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'userEmail', 'userName', 'provider', 'payerPhone', 'referenceCode', 'amountTzs', 'status', 'createdAt', 'updatedAt']) &&
+        incoming().userId == request.auth.uid &&
+        incoming().status == 'pending' &&
+        isValidPaymentSubmission(incoming());
+      allow update: if isSignedIn() && isValidId(submissionId) &&
+        isValidPaymentSubmission(incoming()) &&
+        isAdmin() &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        existing().status == 'pending' &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(submissionId);
+    }
+  }
+}

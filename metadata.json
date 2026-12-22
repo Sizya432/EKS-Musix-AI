@@ -1,0 +1,6 @@
+{
+  "name": "EKS Music",
+  "description": "AI audio transcription studio, interactive piano roll, engraved music sheets with automatic time signature, MIDI/WAV export, global music academy masterclasses, quizzes, subscriptions, and admin console.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
