@@ -56,7 +56,10 @@ class EksRepository(
         else "$cleanPrefix-${parts.joinToString("-")}"
     }
 
-    suspend fun ensureUserProfile(preferredLanguageCode: String = "en"): Result<UserProfile> {
+    suspend fun ensureUserProfile(
+        preferredLanguageCode: String = "en",
+        installTimeMs: Long = System.currentTimeMillis()
+    ): Result<UserProfile> {
         var path = "users"
         return try {
             val user = auth.currentUser ?: throw IllegalStateException("Not authenticated")
@@ -70,15 +73,15 @@ class EksRepository(
             }
             val now = System.currentTimeMillis()
             val isAdmin = user.email.equals(BOOTSTRAPPED_ADMIN_EMAIL, ignoreCase = true)
-            val trialDays = DEFAULT_TRIAL_DAYS
-            val trialEnd = now + (trialDays * 86_400_000L)
+            val trialStart = if (installTimeMs in 1L..now) installTimeMs else now
+            val trialEnd = trialStart + TRIAL_DURATION_MS
             val payload = mapOf(
                 "userId" to uid,
                 "displayName" to (user.displayName?.take(100).orEmpty().ifBlank { "Musician" }),
                 "email" to (user.email?.take(180).orEmpty()),
                 "preferredLanguageCode" to preferredLanguageCode.take(12).ifBlank { "en" },
                 "subscriptionTier" to if (isAdmin) "lifetime" else "trial",
-                "trialStartedAtMs" to now,
+                "trialStartedAtMs" to trialStart,
                 "trialEndsAtMs" to trialEnd,
                 "subscriptionExpiresAtMs" to 0L,
                 "lifetimePremium" to isAdmin,
@@ -96,7 +99,7 @@ class EksRepository(
                     email = payload["email"] as String,
                     preferredLanguageCode = payload["preferredLanguageCode"] as String,
                     subscriptionTier = payload["subscriptionTier"] as String,
-                    trialStartedAtMs = now,
+                    trialStartedAtMs = trialStart,
                     trialEndsAtMs = trialEnd,
                     subscriptionExpiresAtMs = 0L,
                     lifetimePremium = isAdmin

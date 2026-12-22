@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -31,6 +32,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -103,6 +105,127 @@ fun AccessStatusPill(
             style = MaterialTheme.typography.labelMedium,
             color = fg,
             fontSize = 10.sp
+        )
+    }
+}
+
+@Composable
+fun TrialCountdownBanner(
+    days: Int,
+    hours: Int,
+    minutes: Int,
+    seconds: Int,
+    startedAtMs: Long,
+    onUpgradeClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val urgent = days == 0
+    val accent = if (urgent) CrimsonAlert else ChampagneGoldBright
+    val bgBrush = if (urgent) {
+        Brush.horizontalGradient(listOf(Color(0xFF2D1218), Color(0xFF1A121D)))
+    } else {
+        Brush.horizontalGradient(listOf(Color(0xFF231E12), Color(0xFF0E2126)))
+    }
+    val installedDateLabel = remember(startedAtMs) {
+        if (startedAtMs > 0L) {
+            java.text.SimpleDateFormat("MMM d", java.util.Locale.getDefault()).format(java.util.Date(startedAtMs))
+        } else {
+            "install day"
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(bgBrush)
+            .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+            .padding(12.dp)
+            .testTag("trial_countdown_banner"),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Timer,
+                    contentDescription = "Free trial countdown",
+                    tint = accent,
+                    modifier = Modifier.size(18.dp)
+                )
+                Column {
+                    Text(
+                        text = if (urgent) "FREE TRIAL ENDING SOON" else "7-DAY FREE TRIAL COUNTDOWN",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = accent,
+                        fontSize = 10.sp
+                    )
+                    Text(
+                        text = "Counting from install ($installedDateLabel) • Limitless access active",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ParchmentMuted,
+                        fontSize = 10.sp
+                    )
+                }
+            }
+            if (onUpgradeClick != null) {
+                OutlinedButton(
+                    onClick = onUpgradeClick,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("trial_countdown_upgrade_button")
+                ) {
+                    Text("Plans", color = accent, style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            CountdownUnitTile(value = days.toString(), label = "DAYS", accent = accent, modifier = Modifier.weight(1f))
+            CountdownUnitTile(value = String.format(java.util.Locale.US, "%02d", hours), label = "HRS", accent = accent, modifier = Modifier.weight(1f))
+            CountdownUnitTile(value = String.format(java.util.Locale.US, "%02d", minutes), label = "MIN", accent = accent, modifier = Modifier.weight(1f))
+            CountdownUnitTile(value = String.format(java.util.Locale.US, "%02d", seconds), label = "SEC", accent = StudioTeal, modifier = Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun CountdownUnitTile(
+    value: String,
+    label: String,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(ObsidianVoid.copy(alpha = 0.72f))
+            .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+            .padding(vertical = 7.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold,
+            color = IvoryText
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = accent,
+            fontSize = 9.sp
         )
     }
 }

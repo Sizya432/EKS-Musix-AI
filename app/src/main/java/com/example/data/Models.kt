@@ -1,5 +1,8 @@
 package com.example.data
 
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.annotation.Keep
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
@@ -12,8 +15,26 @@ const val DEFAULT_TELEBIRR_PRICE_BIRR = 2200L
 const val DEFAULT_AIRTEL_NUMBER = "+255666583748"
 const val DEFAULT_TELEBIRR_NUMBER = "+251906566137"
 const val DEFAULT_TRIAL_DAYS = 7L
+const val TRIAL_DURATION_MS = DEFAULT_TRIAL_DAYS * 86_400_000L
 const val DEFAULT_EXPIRED_PREVIEW_SECONDS = 10L
 const val DEFAULT_SHARE_MESSAGE = "Check out EKS Music — AI full-length music transcription, 88-key piano roll with 44.1 kHz playback & WAV export, engraved sheet music, and an interactive music academy!"
+
+fun getAppFirstInstallTimeMs(context: Context): Long {
+    val now = System.currentTimeMillis()
+    return try {
+        val pm = context.packageManager
+        val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(0L))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageInfo(context.packageName, 0)
+        }
+        val firstInstall = info.firstInstallTime
+        if (firstInstall in 1L..now) firstInstall else now
+    } catch (_: Exception) {
+        now
+    }
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -267,6 +288,10 @@ data class AccessStatus(
     val isTrialActive: Boolean,
     val trialDaysRemaining: Int,
     val trialHoursRemaining: Int,
+    val trialMinutesRemaining: Int = 0,
+    val trialSecondsRemaining: Int = 0,
+    val trialStartedAtMs: Long = 0L,
+    val trialEndsAtMs: Long = 0L,
     val previewLimitSeconds: Int,
     val badgeLabel: String
 )
@@ -275,7 +300,8 @@ fun computeAccessStatus(
     profile: UserProfile?,
     settings: AppSettings,
     userEmail: String?,
-    nowMs: Long = System.currentTimeMillis()
+    nowMs: Long = System.currentTimeMillis(),
+    installTimeMs: Long = nowMs
 ): AccessStatus {
     val admin = userEmail.equals(BOOTSTRAPPED_ADMIN_EMAIL, ignoreCase = true)
     if (admin) {
@@ -291,20 +317,7 @@ fun computeAccessStatus(
             badgeLabel = "ADMIN LIFETIME"
         )
     }
-    if (profile == null) {
-        return AccessStatus(
-            hasFullAccess = true,
-            isAdmin = false,
-            isLifetime = false,
-            isPaidPremium = false,
-            isTrialActive = true,
-            trialDaysRemaining = 7,
-            trialHoursRemaining = 0,
-            previewLimitSeconds = Int.MAX_VALUE,
-            badgeLabel = "7D FREE TRIAL"
-        )
-    }
-    if (profile.lifetimePremium || profile.subscriptionTier == "lifetime") {
+    if (profile != null && (profile.lifetimePremium || profile.subscriptionTier == "lifetime")) {
         return AccessStatus(
             hasFullAccess = true,
             isAdmin = false,
@@ -317,7 +330,7 @@ fun computeAccessStatus(
             badgeLabel = "LIFETIME PREMIUM"
         )
     }
-    if (profile.subscriptionExpiresAtMs > nowMs) {
+    if (profile != null && profile.subscriptionExpiresAtMs > nowMs) {
         val remDays = (((profile.subscriptionExpiresAtMs - nowMs) / 86_400_000L) + 1).toInt()
         return AccessStatus(
             hasFullAccess = true,
@@ -331,10 +344,26 @@ fun computeAccessStatus(
             badgeLabel = "PREMIUM (${remDays}d)"
         )
     }
-    if (profile.trialEndsAtMs > nowMs) {
-        val diff = profile.trialEndsAtMs - nowMs
+
+    // Count 7-day free trial strictly from the day the app was first installed
+    // (and respect any earlier cloud trial end date so reinstalling never resets an expired trial).
+    val safeInstallMs = if (installTimeMs in 1L..nowMs) installTimeMs else nowMs
+    val installTrialEndMs = safeInstallMs + TRIAL_DURATION_MS
+    val effectiveTrialStartMs = when {
+        profile != null && profile.trialStartedAtMs in 1L..safeInstallMs -> profile.trialStartedAtMs
+        else -> safeInstallMs
+    }
+    val effectiveTrialEndMs = when {
+        profile != null && profile.trialEndsAtMs > 0L -> minOf(profile.trialEndsAtMs, installTrialEndMs)
+        else -> installTrialEndMs
+    }
+
+    if (effectiveTrialEndMs > nowMs) {
+        val diff = effectiveTrialEndMs - nowMs
         val days = (diff / 86_400_000L).toInt()
         val hours = ((diff % 86_400_000L) / 3_600_000L).toInt()
+        val minutes = ((diff % 3_600_000L) / 60_000L).toInt()
+        val seconds = ((diff % 60_000L) / 1_000L).toInt()
         return AccessStatus(
             hasFullAccess = true,
             isAdmin = false,
@@ -343,8 +372,12 @@ fun computeAccessStatus(
             isTrialActive = true,
             trialDaysRemaining = days,
             trialHoursRemaining = hours,
+            trialMinutesRemaining = minutes,
+            trialSecondsRemaining = seconds,
+            trialStartedAtMs = effectiveTrialStartMs,
+            trialEndsAtMs = effectiveTrialEndMs,
             previewLimitSeconds = Int.MAX_VALUE,
-            badgeLabel = "TRIAL ${days}d ${hours}h"
+            badgeLabel = "TRIAL ${days}d ${hours}h ${minutes}m"
         )
     }
     val previewSec = settings.expiredPreviewSeconds.toInt().coerceIn(5, 120)
@@ -356,6 +389,10 @@ fun computeAccessStatus(
         isTrialActive = false,
         trialDaysRemaining = 0,
         trialHoursRemaining = 0,
+        trialMinutesRemaining = 0,
+        trialSecondsRemaining = 0,
+        trialStartedAtMs = effectiveTrialStartMs,
+        trialEndsAtMs = effectiveTrialEndMs,
         previewLimitSeconds = previewSec,
         badgeLabel = "LOCKED • ${previewSec}s"
     )

@@ -49,6 +49,7 @@ import com.example.data.activeDiscountPercent
 import com.example.data.discountedPrice
 import com.example.ui.EksViewModel
 import com.example.ui.components.AutoBonusOfferBanner
+import com.example.ui.components.TrialCountdownBanner
 import com.example.ui.theme.ChampagneGold
 import com.example.ui.theme.ChampagneGoldBright
 import com.example.ui.theme.CrimsonAlert
@@ -95,6 +96,17 @@ fun SubscriptionScreen(
             settings = settings,
             onClaimCode = { viewModel.redeemBonusCode(it) }
         )
+
+        // Live 7-Day Free Trial Countdown from Install Date
+        if (access.isTrialActive) {
+            TrialCountdownBanner(
+                days = access.trialDaysRemaining,
+                hours = access.trialHoursRemaining,
+                minutes = access.trialMinutesRemaining,
+                seconds = access.trialSecondsRemaining,
+                startedAtMs = access.trialStartedAtMs
+            )
+        }
 
         // Active user discount badge if redeemed
         if (discountPct > 0) {

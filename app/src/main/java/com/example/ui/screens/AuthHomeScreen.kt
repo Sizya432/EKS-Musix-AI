@@ -36,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -60,11 +61,15 @@ import com.example.data.DEFAULT_PRICE_TZS
 import com.example.data.DEFAULT_TELEBIRR_NUMBER
 import com.example.data.DEFAULT_TELEBIRR_PRICE_BIRR
 import com.example.data.LocalizationManager
+import com.example.data.TRIAL_DURATION_MS
 import com.example.data.attemptAutoSignIn
+import com.example.data.getAppFirstInstallTimeMs
 import com.example.data.onGoogleSignInClicked
 import com.example.ui.components.EksCrestLogo
 import com.example.ui.components.GlobalLanguagePickerSheet
 import com.example.ui.components.ReversedEksWordmark
+import com.example.ui.components.TrialCountdownBanner
+import kotlinx.coroutines.delay
 import com.example.ui.theme.ChampagneGold
 import com.example.ui.theme.ChampagneGoldBright
 import com.example.ui.theme.CrimsonAlert
@@ -92,6 +97,15 @@ fun AuthHomeScreen(
     var showLanguagePicker by remember { mutableStateOf(false) }
     val strings = LocalizationManager.stringsFor(languageCode)
     val selectedLang = LocalizationManager.languageByCode(languageCode)
+    val installTimeMs = remember { getAppFirstInstallTimeMs(context) }
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            nowMs = System.currentTimeMillis()
+            delay(1_000L)
+        }
+    }
 
     LaunchedEffect(Unit) {
         attemptAutoSignIn(
@@ -196,7 +210,29 @@ fun AuthHomeScreen(
                 }
             }
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(14.dp))
+
+            // Live 7-Day Free Trial Countdown anchored to device install date
+            val trialEndMs = installTimeMs + TRIAL_DURATION_MS
+            val diffMs = (trialEndMs - nowMs).coerceAtLeast(0L)
+            if (diffMs > 0L) {
+                TrialCountdownBanner(
+                    days = (diffMs / 86_400_000L).toInt(),
+                    hours = ((diffMs % 86_400_000L) / 3_600_000L).toInt(),
+                    minutes = ((diffMs % 3_600_000L) / 60_000L).toInt(),
+                    seconds = ((diffMs % 60_000L) / 1_000L).toInt(),
+                    startedAtMs = installTimeMs
+                )
+            } else {
+                Text(
+                    text = "Your 7-day free trial from install has ended — sign in to subscribe for limitless transcription.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = CrimsonAlert,
+                    textAlign = TextAlign.Center
+                )
+            }
+
+            Spacer(Modifier.height(14.dp))
 
             // Registration & Sign-In Card
             Column(

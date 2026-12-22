@@ -26,12 +26,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Hearing
+import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.filled.School
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -48,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -72,7 +78,10 @@ import com.example.data.LocalizedStrings
 import com.example.data.QuizQuestion
 import com.example.ui.EksViewModel
 import com.example.ui.components.AcademyIllustration
+import com.example.ui.components.EarTrainingLabView
 import com.example.ui.components.ExportActionTile
+import com.example.ui.components.HarmonyCircleLabView
+import com.example.ui.components.MetronomeStudioView
 import com.example.ui.components.SheetMusicPreviewCard
 import com.example.ui.theme.ChampagneGold
 import com.example.ui.theme.ChampagneGoldBright
@@ -87,6 +96,13 @@ import com.example.ui.theme.ParchmentMuted
 import com.example.ui.theme.StudioTeal
 import kotlinx.coroutines.delay
 
+private enum class AcademyHubTab(val label: String) {
+    COURSES("Courses"),
+    EAR_LAB("Ear Lab"),
+    METRONOME("Metronome"),
+    HARMONY("Harmony")
+}
+
 @Composable
 fun AcademyScreen(
     viewModel: EksViewModel,
@@ -94,7 +110,11 @@ fun AcademyScreen(
 ) {
     val profile by viewModel.userProfile.collectAsStateWithLifecycle()
     val completedIds = profile?.completedLessonIds?.toSet() ?: emptySet()
+    val completedCourseCount = remember(completedIds) {
+        AcademyCatalog.courses.count { it.id in completedIds }
+    }
 
+    var activeHubTab by remember { mutableStateOf(AcademyHubTab.COURSES) }
     var selectedGenre by remember { mutableStateOf("All") }
     var selectedInstrument by remember { mutableStateOf("All") }
     var openedLesson by remember { mutableStateOf<AcademyLesson?>(null) }
@@ -172,7 +192,7 @@ fun AcademyScreen(
                             color = IvoryText
                         )
                         Text(
-                            text = "Completed ${completedIds.size}/${AcademyCatalog.courses.size} • Quiz XP: ${profile?.quizScoreTotal ?: 0}",
+                            text = "Completed $completedCourseCount/${AcademyCatalog.courses.size} • Quiz XP: ${profile?.quizScoreTotal ?: 0}",
                             style = MaterialTheme.typography.bodyMedium,
                             color = StudioTeal
                         )
@@ -182,73 +202,137 @@ fun AcademyScreen(
         }
 
         item {
-            Text("Genre Track", style = MaterialTheme.typography.labelMedium, color = ChampagneGold)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                AcademyCatalog.allGenres.forEach { g ->
+                AcademyHubTab.entries.forEach { tab ->
+                    val icon = when (tab) {
+                        AcademyHubTab.COURSES -> Icons.Filled.LibraryMusic
+                        AcademyHubTab.EAR_LAB -> Icons.Filled.Hearing
+                        AcademyHubTab.METRONOME -> Icons.Filled.Timer
+                        AcademyHubTab.HARMONY -> Icons.Filled.GraphicEq
+                    }
                     FilterChip(
-                        selected = selectedGenre == g,
-                        onClick = { selectedGenre = g },
-                        label = { Text(g, style = MaterialTheme.typography.labelSmall) },
+                        selected = activeHubTab == tab,
+                        onClick = { activeHubTab = tab },
+                        leadingIcon = {
+                            Icon(
+                                icon,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        label = {
+                            Text(
+                                tab.label,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (activeHubTab == tab) FontWeight.SemiBold else FontWeight.Normal
+                            )
+                        },
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = ChampagneGold.copy(alpha = 0.22f),
-                            selectedLabelColor = ChampagneGoldBright
-                        )
+                            selectedContainerColor = ChampagneGold.copy(alpha = 0.24f),
+                            selectedLabelColor = ChampagneGoldBright,
+                            selectedLeadingIconColor = ChampagneGoldBright
+                        ),
+                        modifier = Modifier.testTag("academy_tab_${tab.name.lowercase()}")
                     )
                 }
             }
         }
 
-        item {
-            Text("Instrument Track", style = MaterialTheme.typography.labelMedium, color = StudioTeal)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                AcademyCatalog.allInstruments.forEach { inst ->
-                    FilterChip(
-                        selected = selectedInstrument == inst,
-                        onClick = { selectedInstrument = inst },
-                        label = { Text(inst, style = MaterialTheme.typography.labelSmall) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = StudioTeal.copy(alpha = 0.22f),
-                            selectedLabelColor = StudioTeal
-                        )
-                    )
+        when (activeHubTab) {
+            AcademyHubTab.EAR_LAB -> {
+                item {
+                    EarTrainingLabView(onEarnXp = { xp -> viewModel.awardEarLabXp(xp) })
                 }
             }
-        }
 
-        if (filtered.isEmpty()) {
-            item {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(ObsidianSurface)
-                        .padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Icon(Icons.Filled.School, contentDescription = null, tint = ChampagneGold, modifier = Modifier.size(34.dp))
-                    Spacer(Modifier.height(6.dp))
-                    Text("No courses match both filters.", style = MaterialTheme.typography.titleMedium, color = IvoryText)
-                    Text("Try selecting \"All\" on genre or instrument.", style = MaterialTheme.typography.bodyMedium, color = ParchmentMuted)
+            AcademyHubTab.METRONOME -> {
+                item {
+                    MetronomeStudioView()
                 }
             }
-        } else {
-            items(filtered, key = { it.id }) { course ->
-                val done = course.id in completedIds
-                CourseCard(
-                    lesson = course,
-                    completed = done,
-                    onClick = { openedLesson = course }
-                )
+
+            AcademyHubTab.HARMONY -> {
+                item {
+                    HarmonyCircleLabView()
+                }
+            }
+
+            AcademyHubTab.COURSES -> {
+                item {
+                    Text("Genre Track", style = MaterialTheme.typography.labelMedium, color = ChampagneGold)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        AcademyCatalog.allGenres.forEach { g ->
+                            FilterChip(
+                                selected = selectedGenre == g,
+                                onClick = { selectedGenre = g },
+                                label = { Text(g, style = MaterialTheme.typography.labelSmall) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = ChampagneGold.copy(alpha = 0.22f),
+                                    selectedLabelColor = ChampagneGoldBright
+                                )
+                            )
+                        }
+                    }
+                }
+
+                item {
+                    Text("Instrument Track", style = MaterialTheme.typography.labelMedium, color = StudioTeal)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        AcademyCatalog.allInstruments.forEach { inst ->
+                            FilterChip(
+                                selected = selectedInstrument == inst,
+                                onClick = { selectedInstrument = inst },
+                                label = { Text(inst, style = MaterialTheme.typography.labelSmall) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = StudioTeal.copy(alpha = 0.22f),
+                                    selectedLabelColor = StudioTeal
+                                )
+                            )
+                        }
+                    }
+                }
+
+                if (filtered.isEmpty()) {
+                    item {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(ObsidianSurface)
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Icon(Icons.Filled.School, contentDescription = null, tint = ChampagneGold, modifier = Modifier.size(34.dp))
+                            Spacer(Modifier.height(6.dp))
+                            Text("No courses match both filters.", style = MaterialTheme.typography.titleMedium, color = IvoryText)
+                            Text("Try selecting \"All\" on genre or instrument.", style = MaterialTheme.typography.bodyMedium, color = ParchmentMuted)
+                        }
+                    }
+                } else {
+                    items(filtered, key = { it.id }) { course ->
+                        val done = course.id in completedIds
+                        CourseCard(
+                            lesson = course,
+                            completed = done,
+                            onClick = { openedLesson = course }
+                        )
+                    }
+                }
             }
         }
 
@@ -343,6 +427,8 @@ private fun LessonDetailView(
     var activeStepIndex by remember { mutableIntStateOf(0) }
     var tutorQuestion by remember { mutableStateOf("") }
     var quizMode by remember { mutableStateOf(false) }
+    var speedFactor by remember { mutableFloatStateOf(1.0f) }
+    val effectiveBpm = (lesson.tempoBpm * speedFactor).toInt().coerceIn(40, 220)
 
     val totalDemoBeats = remember(lesson.demoNotes) {
         lesson.demoNotes.maxOfOrNull { it.startBeat + it.durationBeats }?.coerceAtLeast(1.0) ?: 1.0
@@ -412,7 +498,7 @@ private fun LessonDetailView(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = {
-                        viewModel.togglePlayback(lesson.demoNotes, lesson.tempoBpm)
+                        viewModel.togglePlayback(lesson.demoNotes, effectiveBpm)
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = ChampagneGold, contentColor = ObsidianVoid),
                     shape = RoundedCornerShape(12.dp),
@@ -428,6 +514,34 @@ private fun LessonDetailView(
                     modifier = Modifier.height(48.dp)
                 ) {
                     Text("Next Step", color = IvoryText)
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(Icons.Filled.Speed, contentDescription = "Tempo speed", tint = StudioTeal, modifier = Modifier.size(16.dp))
+                Text("Speed • $effectiveBpm BPM", style = MaterialTheme.typography.labelSmall, color = ParchmentMuted)
+                listOf(0.5f, 0.75f, 1.0f, 1.25f).forEach { factor ->
+                    val label = when (factor) {
+                        0.5f -> "0.5×"
+                        0.75f -> "0.75×"
+                        1.0f -> "1.0×"
+                        else -> "1.25×"
+                    }
+                    FilterChip(
+                        selected = speedFactor == factor,
+                        onClick = { speedFactor = factor },
+                        label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = StudioTeal.copy(alpha = 0.24f),
+                            selectedLabelColor = StudioTeal
+                        ),
+                        modifier = Modifier.testTag("lesson_speed_${label.replace(".", "_").replace("×", "x")}")
+                    )
                 }
             }
         }
@@ -453,7 +567,7 @@ private fun LessonDetailView(
             type = lesson.diagramType,
             highlightKey = lesson.keySignature,
             demoNotes = lesson.demoNotes,
-            tempoBpm = lesson.tempoBpm
+            tempoBpm = effectiveBpm
         )
 
         // Engraved Live Lesson Sheet Music
@@ -461,13 +575,13 @@ private fun LessonDetailView(
             title = lesson.title,
             keySignature = lesson.keySignature,
             timeSignature = lesson.timeSignature,
-            tempoBpm = lesson.tempoBpm,
+            tempoBpm = effectiveBpm,
             chords = lesson.chords,
             notes = lesson.demoNotes,
             playheadBeat = playheadBeat,
             isPlaying = isPlaying,
-            onPlayToggle = { viewModel.togglePlayback(lesson.demoNotes, lesson.tempoBpm) },
-            onSeekToBeat = { beat -> viewModel.seekPlaybackToBeat(beat, lesson.demoNotes, lesson.tempoBpm) }
+            onPlayToggle = { viewModel.togglePlayback(lesson.demoNotes, effectiveBpm) },
+            onSeekToBeat = { beat -> viewModel.seekPlaybackToBeat(beat, lesson.demoNotes, effectiveBpm) }
         )
 
         // Downloadable Lesson Media (Video MP4, Music Sheet PDF, MIDI)
@@ -475,7 +589,7 @@ private fun LessonDetailView(
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             ExportActionTile(
                 title = strings.downloadLessonVideo,
-                subtitle = "Animated H.264 MP4 tutorial recap with chords & keys",
+                subtitle = "Saved to device (Movies/EKS Music) • EKS logo + chords",
                 icon = Icons.Filled.VideoFile,
                 locked = locked,
                 accent = StudioTeal,

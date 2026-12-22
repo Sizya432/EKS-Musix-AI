@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.ZoomIn
 import androidx.compose.material.icons.outlined.ZoomOut
@@ -94,7 +95,8 @@ fun BottomPianoRollDock(
     modifier: Modifier = Modifier,
     previewLimitSeconds: Int = 10,
     liveScoreActive: Boolean = false,
-    onLiveScoreToggle: (() -> Unit)? = null
+    onLiveScoreToggle: (() -> Unit)? = null,
+    onExportVideoClick: (() -> Unit)? = null
 ) {
     var zoomed by remember { mutableStateOf(false) }
     var lastTappedNote by remember { mutableStateOf<String?>(null) }
@@ -190,6 +192,18 @@ fun BottomPianoRollDock(
                             imageVector = if (liveScoreActive) Icons.Filled.LibraryMusic else Icons.Outlined.LibraryMusic,
                             contentDescription = if (liveScoreActive) "Hide live score strip" else "Show live score strip",
                             tint = if (liveScoreActive) ChampagneGoldBright else ParchmentMuted
+                        )
+                    }
+                }
+                if (onExportVideoClick != null) {
+                    IconButton(
+                        onClick = onExportVideoClick,
+                        modifier = Modifier.testTag("piano_roll_download_video_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.VideoFile,
+                            contentDescription = "Download piano roll video",
+                            tint = StudioTeal
                         )
                     }
                 }

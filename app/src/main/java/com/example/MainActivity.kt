@@ -65,6 +65,7 @@ import com.example.data.EksRepository
 import com.example.data.LocalizationManager
 import com.example.data.MusicTab
 import com.example.data.configureAppCheck
+import com.example.data.getAppFirstInstallTimeMs
 import com.example.ui.EksViewModel
 import com.example.ui.PendingExport
 import com.example.ui.components.AccessStatusPill
@@ -144,7 +145,8 @@ private fun EksAppRoot() {
                                 repository = EksRepository(db),
                                 aiRepository = AiMusicRepository(),
                                 currentUserId = user.uid,
-                                userEmail = user.email
+                                userEmail = user.email,
+                                appInstallTimeMs = getAppFirstInstallTimeMs(app)
                             )
                         }
                     }

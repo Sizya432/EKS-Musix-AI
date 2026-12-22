@@ -10,6 +10,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.audio.LessonVideoExporter
 import com.example.audio.MidiExporter
+import com.example.audio.PianoRollVideoExporter
 import com.example.audio.PianoSynthEngine
 import com.example.audio.SheetMusicExporter
 import com.example.audio.WavExporter
@@ -38,6 +39,7 @@ import com.example.data.parseSafeHttpUrl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -46,6 +48,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -76,7 +79,8 @@ class EksViewModel(
     private val repository: EksRepository,
     private val aiRepository: AiMusicRepository,
     val currentUserId: String,
-    val userEmail: String?
+    val userEmail: String?,
+    val appInstallTimeMs: Long = System.currentTimeMillis()
 ) : ViewModel() {
 
     val isAdmin: Boolean = userEmail.equals(BOOTSTRAPPED_ADMIN_EMAIL, ignoreCase = true)
@@ -153,12 +157,19 @@ class EksViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), AppSettings())
 
-    val accessStatus: StateFlow<AccessStatus> = combine(userProfile, appSettings) { prof, settings ->
-        computeAccessStatus(prof, settings, userEmail)
+    private val liveClockMs: StateFlow<Long> = flow {
+        while (true) {
+            emit(System.currentTimeMillis())
+            delay(1_000L)
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), System.currentTimeMillis())
+
+    val accessStatus: StateFlow<AccessStatus> = combine(userProfile, appSettings, liveClockMs) { prof, settings, nowMs ->
+        computeAccessStatus(prof, settings, userEmail, nowMs, appInstallTimeMs)
     }.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000L),
-        computeAccessStatus(null, AppSettings(), userEmail)
+        computeAccessStatus(null, AppSettings(), userEmail, System.currentTimeMillis(), appInstallTimeMs)
     )
 
     val savedTranscriptions: StateFlow<List<TranscriptionRecord>> = repository.observeTranscriptions(currentUserId)
@@ -211,7 +222,7 @@ class EksViewModel(
 
     init {
         viewModelScope.launch {
-            repository.ensureUserProfile()
+            repository.ensureUserProfile(installTimeMs = appInstallTimeMs)
                 .onSuccess { prof ->
                     if (prof.preferredLanguageCode.isNotBlank()) {
                         _selectedLanguageCode.value = prof.preferredLanguageCode
@@ -532,6 +543,49 @@ class EksViewModel(
         }
     }
 
+    fun exportPianoRollVideo(context: Context) {
+        if (!requireDownloadAccess()) return
+        val rec = _activeTranscription.value
+        val notes = rec.noteEvents()
+        if (notes.isEmpty()) {
+            showToast("No piano roll notes to export yet.")
+            return
+        }
+        viewModelScope.launch {
+            showToast("Rendering Piano Roll MP4 with EKS logo & piano sound…")
+            val result = withContext(Dispatchers.Default) {
+                PianoRollVideoExporter.exportPianoRollMp4(
+                    context = context,
+                    title = rec.title,
+                    keySignature = rec.keySignature,
+                    timeSignature = rec.timeSignature,
+                    tempoBpm = rec.tempoBpm.toInt(),
+                    notes = notes
+                )
+            }
+            result.onSuccess { file ->
+                val saveRes = withContext(Dispatchers.IO) {
+                    PianoRollVideoExporter.saveMp4ToMoviesIfSupported(context, file, file.name)
+                }
+                saveRes.onSuccess { savedPath ->
+                    if (savedPath != null) {
+                        showToast("Piano Roll video saved to device: $savedPath")
+                    } else {
+                        val bytes = withContext(Dispatchers.IO) { file.readBytes() }
+                        _pendingExport.emit(PendingExport(file.name, "video/mp4", bytes))
+                    }
+                }.onFailure { err ->
+                    Log.w(TAG, "Direct Movies save failed, falling back to document picker", err)
+                    val bytes = withContext(Dispatchers.IO) { file.readBytes() }
+                    _pendingExport.emit(PendingExport(file.name, "video/mp4", bytes))
+                }
+            }.onFailure { err ->
+                Log.w(TAG, "Piano Roll MP4 export failed", err)
+                showToast("Video export failed: ${err.localizedMessage ?: "Try again"}")
+            }
+        }
+    }
+
     fun exportLessonVideo(context: Context, lesson: AcademyLesson) {
         if (!requireDownloadAccess()) return
         viewModelScope.launch {
@@ -540,17 +594,29 @@ class EksViewModel(
                 LessonVideoExporter.exportLessonMp4(context, lesson)
             }
             result.onSuccess { file ->
-                try {
-                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-                    val share = Intent(Intent.ACTION_SEND).apply {
-                        type = "video/mp4"
-                        putExtra(Intent.EXTRA_STREAM, uri)
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                val saveRes = withContext(Dispatchers.IO) {
+                    PianoRollVideoExporter.saveMp4ToMoviesIfSupported(context, file, file.name)
+                }
+                saveRes.onSuccess { savedPath ->
+                    if (savedPath != null) {
+                        showToast("Lesson video saved to device: $savedPath")
+                    } else {
+                        val bytes = withContext(Dispatchers.IO) { file.readBytes() }
+                        _pendingExport.emit(PendingExport(file.name, "video/mp4", bytes))
                     }
-                    context.startActivity(Intent.createChooser(share, "Save or Share Video Tutorial").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                    showToast("Lesson video tutorial ready!")
-                } catch (e: Exception) {
-                    showToast("Video saved to cache, share failed: ${e.localizedMessage}")
+                }.onFailure {
+                    try {
+                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                        val share = Intent(Intent.ACTION_SEND).apply {
+                            type = "video/mp4"
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        context.startActivity(Intent.createChooser(share, "Save or Share Video Tutorial").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        showToast("Lesson video tutorial ready!")
+                    } catch (e: Exception) {
+                        showToast("Video saved to cache, share failed: ${e.localizedMessage}")
+                    }
                 }
             }.onFailure { err ->
                 Log.w(TAG, "MP4 export unavailable on this device encoder; exporting score PDF fallback", err)
@@ -621,6 +687,15 @@ class EksViewModel(
             repository.recordLessonAndQuizProgress(lessonId, scoreEarned)
                 .onSuccess { showToast("Lesson complete! +$scoreEarned XP saved.") }
                 .onFailure { showToast("Progress sync failed: ${it.localizedMessage}") }
+        }
+    }
+
+    fun awardEarLabXp(xp: Long) {
+        if (xp <= 0L) return
+        viewModelScope.launch {
+            repository.recordLessonAndQuizProgress("ear_lab", xp)
+                .onSuccess { showToast("+$xp XP saved!") }
+                .onFailure { Log.w(TAG, "Ear lab XP sync failed", it) }
         }
     }
 

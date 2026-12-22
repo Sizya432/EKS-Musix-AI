@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -66,11 +67,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.AiTaskState
 import com.example.data.LocalizedStrings
+import com.example.data.MusicTab
 import com.example.ui.EksViewModel
 import com.example.ui.components.AutoBonusOfferBanner
 import com.example.ui.components.BottomPianoRollDock
 import com.example.ui.components.ExportActionTile
 import com.example.ui.components.SheetMusicPreviewCard
+import com.example.ui.components.TrialCountdownBanner
 import com.example.ui.theme.ChampagneGold
 import com.example.ui.theme.ChampagneGoldBright
 import com.example.ui.theme.CrimsonAlert
@@ -132,6 +135,18 @@ fun StudioScreen(
                 settings = settings,
                 onClaimCode = { viewModel.redeemBonusCode(it) }
             )
+
+            // Live 7-Day Free Trial Countdown (ticks automatically every second from install date)
+            if (access.isTrialActive) {
+                TrialCountdownBanner(
+                    days = access.trialDaysRemaining,
+                    hours = access.trialHoursRemaining,
+                    minutes = access.trialMinutesRemaining,
+                    seconds = access.trialSecondsRemaining,
+                    startedAtMs = access.trialStartedAtMs,
+                    onUpgradeClick = { viewModel.selectTab(MusicTab.PREMIUM) }
+                )
+            }
 
             // Expired Trial Warning Banner
             if (!access.hasFullAccess) {
@@ -267,7 +282,10 @@ fun StudioScreen(
                                 .height(52.dp)
                                 .testTag("transcribe_link_button")
                         ) {
-                            Icon(Icons.Filled.AutoAwesome, contentDescription = strings.transcribeAi)
+                            Text(
+                                text = "Analyse",
+                                style = MaterialTheme.typography.labelLarge
+                            )
                         }
                     }
 
@@ -395,6 +413,15 @@ fun StudioScreen(
                     val locked = !access.hasFullAccess
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         ExportActionTile(
+                            title = "Download Piano Roll Video (MP4)",
+                            subtitle = "Saved to device (Movies/EKS Music) • Official EKS logo + piano sound",
+                            icon = Icons.Filled.VideoFile,
+                            locked = locked,
+                            accent = StudioTeal,
+                            onClick = { viewModel.exportPianoRollVideo(context) },
+                            testTag = "export_piano_roll_video_button"
+                        )
+                        ExportActionTile(
                             title = strings.downloadAudioOnly,
                             subtitle = "Piano roll playback sound only (44.1 kHz 16-bit WAV)",
                             icon = Icons.Filled.GraphicEq,
@@ -518,7 +545,8 @@ fun StudioScreen(
                 } else {
                     viewModel.showToast("Live Concert Score is active above the Piano Roll!")
                 }
-            }
+            },
+            onExportVideoClick = { viewModel.exportPianoRollVideo(context) }
         )
     }
 }
