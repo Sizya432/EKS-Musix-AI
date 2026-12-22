@@ -393,7 +393,7 @@ class EksViewModel(
         return if (accessStatus.value.hasFullAccess) {
             true
         } else {
-            showToast("Trial ended. Activate Premium (${appSettings.value.priceTzs} ${appSettings.value.currency}) to download.")
+            showToast("Trial ended. Activate Premium (${appSettings.value.priceTzs} ${appSettings.value.currency} / ${appSettings.value.telebirrPriceBirr} Birr) to download.")
             _activeTab.value = MusicTab.PREMIUM
             false
         }
@@ -581,9 +581,11 @@ class EksViewModel(
 
     fun submitPayment(provider: String, phone: String, reference: String) {
         viewModelScope.launch {
-            val amount = appSettings.value.priceTzs
-            repository.submitPayment(provider, phone, reference, amount)
-                .onSuccess { showToast("Payment reference submitted! Admin will verify shortly.") }
+            val isTelebirr = provider == "Telebirr"
+            val amount = if (isTelebirr) appSettings.value.telebirrPriceBirr else appSettings.value.priceTzs
+            val currency = if (isTelebirr) "Birr" else appSettings.value.currency
+            repository.submitPayment(provider, phone, reference, amount, currency)
+                .onSuccess { showToast("Payment reference submitted ($amount $currency)! Admin will verify shortly.") }
                 .onFailure { showToast(it.localizedMessage ?: "Submission failed.") }
         }
     }

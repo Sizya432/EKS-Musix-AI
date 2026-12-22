@@ -58,6 +58,7 @@ import com.example.R
 import com.example.data.DEFAULT_AIRTEL_NUMBER
 import com.example.data.DEFAULT_PRICE_TZS
 import com.example.data.DEFAULT_TELEBIRR_NUMBER
+import com.example.data.DEFAULT_TELEBIRR_PRICE_BIRR
 import com.example.data.LocalizationManager
 import com.example.data.attemptAutoSignIn
 import com.example.data.onGoogleSignInClicked
@@ -298,7 +299,7 @@ fun AuthHomeScreen(
                     )
                 }
                 Text(
-                    text = "$DEFAULT_PRICE_TZS TZS / month after your 1-week free trial",
+                    text = "$DEFAULT_PRICE_TZS TZS (Airtel)  •  $DEFAULT_TELEBIRR_PRICE_BIRR Birr (Telebirr) / month after your 1-week free trial",
                     style = MaterialTheme.typography.titleMedium,
                     color = ChampagneGoldBright
                 )
@@ -307,13 +308,13 @@ fun AuthHomeScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     PaymentMiniCard(
-                        title = "Airtel Money",
+                        title = "Airtel Money • $DEFAULT_PRICE_TZS TZS",
                         number = DEFAULT_AIRTEL_NUMBER,
                         accent = Color(0xFFFF6B7A),
                         modifier = Modifier.weight(1f)
                     )
                     PaymentMiniCard(
-                        title = "Telebirr",
+                        title = "Telebirr • $DEFAULT_TELEBIRR_PRICE_BIRR Birr",
                         number = DEFAULT_TELEBIRR_NUMBER,
                         accent = StudioTeal,
                         modifier = Modifier.weight(1f)

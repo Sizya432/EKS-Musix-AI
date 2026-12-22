@@ -8,6 +8,7 @@ import com.google.firebase.firestore.ServerTimestamp
 
 const val BOOTSTRAPPED_ADMIN_EMAIL = "kelvin062007@gmail.com"
 const val DEFAULT_PRICE_TZS = 25000L
+const val DEFAULT_TELEBIRR_PRICE_BIRR = 2200L
 const val DEFAULT_AIRTEL_NUMBER = "+255666583748"
 const val DEFAULT_TELEBIRR_NUMBER = "+251906566137"
 const val DEFAULT_TRIAL_DAYS = 7L
@@ -41,7 +42,8 @@ data class AppSettings(
     val planDurationDays: Long = 30L,
     val airtelNumber: String = DEFAULT_AIRTEL_NUMBER,
     val telebirrNumber: String = DEFAULT_TELEBIRR_NUMBER,
-    val paymentTerms: String = "Pay $DEFAULT_PRICE_TZS TZS via Airtel Money ($DEFAULT_AIRTEL_NUMBER) or Telebirr ($DEFAULT_TELEBIRR_NUMBER). Submit your transaction reference below for activation. New members enjoy a 7-day full Premium free trial.",
+    val telebirrPriceBirr: Long = DEFAULT_TELEBIRR_PRICE_BIRR,
+    val paymentTerms: String = "Pay $DEFAULT_PRICE_TZS TZS via Airtel Money ($DEFAULT_AIRTEL_NUMBER) or $DEFAULT_TELEBIRR_PRICE_BIRR Birr via Telebirr ($DEFAULT_TELEBIRR_NUMBER). Submit your transaction reference below for activation. New members enjoy a 7-day full Premium free trial.",
     val trialDays: Long = DEFAULT_TRIAL_DAYS,
     val expiredPreviewSeconds: Long = DEFAULT_EXPIRED_PREVIEW_SECONDS,
     val autoBonusEnabled: Boolean = false,
@@ -80,6 +82,7 @@ data class PaymentSubmission(
     val payerPhone: String = "",
     val referenceCode: String = "",
     val amountTzs: Long = DEFAULT_PRICE_TZS,
+    val currency: String = "TZS",
     val status: String = "pending",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null

@@ -85,6 +85,7 @@ fun AdminScreen(
     var planDaysText by remember(settings.planDurationDays) { mutableStateOf(settings.planDurationDays.toString()) }
     var airtelText by remember(settings.airtelNumber) { mutableStateOf(settings.airtelNumber) }
     var telebirrText by remember(settings.telebirrNumber) { mutableStateOf(settings.telebirrNumber) }
+    var telebirrPriceText by remember(settings.telebirrPriceBirr) { mutableStateOf(settings.telebirrPriceBirr.toString()) }
     var termsText by remember(settings.paymentTerms) { mutableStateOf(settings.paymentTerms) }
     var previewSecText by remember(settings.expiredPreviewSeconds) { mutableStateOf(settings.expiredPreviewSeconds.toString()) }
 
@@ -155,13 +156,23 @@ fun AdminScreen(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth().testTag("admin_airtel_input")
             )
-            OutlinedTextField(
-                value = telebirrText,
-                onValueChange = { telebirrText = it },
-                label = { Text("Telebirr Number") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("admin_telebirr_input")
-            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = telebirrText,
+                    onValueChange = { telebirrText = it },
+                    label = { Text("Telebirr Number") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f).testTag("admin_telebirr_input")
+                )
+                OutlinedTextField(
+                    value = telebirrPriceText,
+                    onValueChange = { telebirrPriceText = it.filter(Char::isDigit) },
+                    label = { Text("Birr Price") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.width(120.dp).testTag("admin_telebirr_price_input")
+                )
+            }
             OutlinedTextField(
                 value = previewSecText,
                 onValueChange = { previewSecText = it.filter(Char::isDigit) },
@@ -186,6 +197,7 @@ fun AdminScreen(
                             planDurationDays = planDaysText.toLongOrNull()?.coerceAtLeast(1L) ?: 30L,
                             airtelNumber = airtelText,
                             telebirrNumber = telebirrText,
+                            telebirrPriceBirr = telebirrPriceText.toLongOrNull() ?: settings.telebirrPriceBirr,
                             paymentTerms = termsText,
                             expiredPreviewSeconds = previewSecText.toLongOrNull()?.coerceIn(5L, 120L) ?: 20L
                         )
@@ -429,7 +441,8 @@ fun AdminScreen(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text("${p.userName} (${p.userEmail})", style = MaterialTheme.typography.titleMedium, color = IvoryText)
-                        Text("${p.provider} • ${p.payerPhone} • Ref: ${p.referenceCode} • ${p.amountTzs} TZS", style = MaterialTheme.typography.bodyMedium, color = ParchmentMuted)
+                        val displayCurrency = p.currency.ifBlank { if (p.provider == "Telebirr") "Birr" else "TZS" }
+                        Text("${p.provider} • ${p.payerPhone} • Ref: ${p.referenceCode} • ${p.amountTzs} $displayCurrency", style = MaterialTheme.typography.bodyMedium, color = ParchmentMuted)
                         if (p.status == "pending") {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(

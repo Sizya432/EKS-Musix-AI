@@ -103,9 +103,14 @@ fun SubscriptionScreen(
                 Text(access.badgeLabel, style = MaterialTheme.typography.labelMedium, color = ChampagneGoldBright)
             }
             Text(
-                text = "${settings.priceTzs} ${settings.currency} / ${settings.planDurationDays} Days",
+                text = "${settings.priceTzs} ${settings.currency}  •  ${settings.telebirrPriceBirr} Birr",
                 style = MaterialTheme.typography.displayMedium,
                 color = IvoryText
+            )
+            Text(
+                text = "per ${settings.planDurationDays} Days (Airtel Money / Telebirr)",
+                style = MaterialTheme.typography.labelMedium,
+                color = ChampagneGoldBright
             )
             Text(
                 text = settings.paymentTerms,
@@ -175,7 +180,7 @@ fun SubscriptionScreen(
             }
 
             PaymentNumberRow(
-                label = "Airtel Money (Tanzania)",
+                label = "Airtel Money (Tanzania) • ${settings.priceTzs} ${settings.currency}",
                 number = settings.airtelNumber,
                 accent = CrimsonAlert,
                 onCopy = {
@@ -184,7 +189,7 @@ fun SubscriptionScreen(
                 }
             )
             PaymentNumberRow(
-                label = "Telebirr (Ethiopia)",
+                label = "Telebirr (Ethiopia) • ${settings.telebirrPriceBirr} Birr",
                 number = settings.telebirrNumber,
                 accent = StudioTeal,
                 onCopy = {
@@ -254,8 +259,9 @@ fun SubscriptionScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column {
+                            val displayCurrency = p.currency.ifBlank { if (p.provider == "Telebirr") "Birr" else "TZS" }
                             Text("${p.provider} • ${p.referenceCode}", style = MaterialTheme.typography.bodyMedium, color = IvoryText)
-                            Text("${p.amountTzs} TZS • ${p.payerPhone}", style = MaterialTheme.typography.labelSmall, color = ParchmentMuted)
+                            Text("${p.amountTzs} $displayCurrency • ${p.payerPhone}", style = MaterialTheme.typography.labelSmall, color = ParchmentMuted)
                         }
                         Text(p.status.uppercase(), style = MaterialTheme.typography.labelMedium, color = statusColor)
                     }

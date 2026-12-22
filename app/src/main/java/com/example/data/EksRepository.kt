@@ -318,7 +318,8 @@ class EksRepository(
         provider: String,
         payerPhone: String,
         referenceCode: String,
-        amountTzs: Long
+        amountTzs: Long,
+        currency: String = "TZS"
     ): Result<Unit> {
         var path = "payment_submissions"
         return try {
@@ -327,6 +328,7 @@ class EksRepository(
             val cleanProvider = if (provider == "Telebirr") "Telebirr" else "Airtel Money"
             val cleanPhone = payerPhone.trim()
             val cleanRef = referenceCode.trim()
+            val cleanCurrency = currency.trim().take(12).ifBlank { if (cleanProvider == "Telebirr") "Birr" else "TZS" }
             require(cleanPhone.length in 5..32) { "Enter a valid phone number." }
             require(cleanRef.length in 3..80) { "Enter the transaction reference code." }
             val docRef = db.collection("payment_submissions").document()
@@ -339,6 +341,7 @@ class EksRepository(
                 "payerPhone" to cleanPhone,
                 "referenceCode" to cleanRef,
                 "amountTzs" to amountTzs.coerceIn(0L, 100_000_000L),
+                "currency" to cleanCurrency,
                 "status" to "pending",
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
@@ -442,6 +445,7 @@ class EksRepository(
                 "planDurationDays" to settings.planDurationDays.coerceIn(1L, 3650L),
                 "airtelNumber" to settings.airtelNumber.trim().take(30),
                 "telebirrNumber" to settings.telebirrNumber.trim().take(30),
+                "telebirrPriceBirr" to settings.telebirrPriceBirr.coerceIn(0L, 100_000_000L),
                 "paymentTerms" to settings.paymentTerms.trim().take(1900),
                 "trialDays" to settings.trialDays.coerceIn(0L, 90L),
                 "expiredPreviewSeconds" to settings.expiredPreviewSeconds.coerceIn(5L, 120L),

@@ -32,6 +32,7 @@
         "planDurationDays": { "type": "integer" },
         "airtelNumber": { "type": "string" },
         "telebirrNumber": { "type": "string" },
+        "telebirrPriceBirr": { "type": "integer" },
         "paymentTerms": { "type": "string" },
         "trialDays": { "type": "integer" },
         "expiredPreviewSeconds": { "type": "integer" },
@@ -86,6 +87,7 @@
         "payerPhone": { "type": "string" },
         "referenceCode": { "type": "string" },
         "amountTzs": { "type": "integer" },
+        "currency": { "type": "string" },
         "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
