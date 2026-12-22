@@ -697,16 +697,24 @@ class EksRepository(
                 val userRef = db.collection("users").document(submission.userId)
                 val userSnap = userRef.get().await()
                 val existing = userSnap.toObject(UserProfile::class.java)
+                val isLifetimePayment = submission.provider.contains("lifetime", ignoreCase = true)
                 val base = maxOf(System.currentTimeMillis(), existing?.subscriptionExpiresAtMs ?: 0L)
                 val newExpiry = base + (planDurationDays.coerceAtLeast(1L) * 86_400_000L)
-                batch.update(
-                    userRef,
+                val updates = if (isLifetimePayment || existing?.lifetimePremium == true) {
                     mapOf(
-                        "subscriptionTier" to if (existing?.lifetimePremium == true) "lifetime" else "premium",
+                        "lifetimePremium" to true,
+                        "subscriptionTier" to "lifetime",
                         "subscriptionExpiresAtMs" to newExpiry,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
-                )
+                } else {
+                    mapOf(
+                        "subscriptionTier" to "premium",
+                        "subscriptionExpiresAtMs" to newExpiry,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                }
+                batch.update(userRef, updates)
             }
             batch.commit().await()
             Result.success(Unit)

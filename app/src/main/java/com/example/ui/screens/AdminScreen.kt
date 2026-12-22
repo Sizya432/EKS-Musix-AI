@@ -72,6 +72,7 @@ import com.example.data.PaymentMethodConfig
 import com.example.data.parseSafeHttpUrl
 import com.example.ui.AdminLockState
 import com.example.ui.EksViewModel
+import com.example.ui.components.PaymentProviderIcon
 import com.example.ui.components.ShareTarget
 import com.example.ui.components.launchAppShare
 import com.example.ui.theme.ChampagneGold
@@ -246,9 +247,10 @@ fun AdminScreen(
                         .background(ObsidianSurfaceHigh)
                         .border(1.dp, ObsidianBorder, RoundedCornerShape(12.dp))
                         .padding(horizontal = 12.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    PaymentProviderIcon(providerName = method.name, size = 32.dp)
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             "${method.name}${if (method.country.isNotBlank()) " (${method.country})" else ""}",

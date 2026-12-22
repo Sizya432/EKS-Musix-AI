@@ -19,13 +19,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccountBalanceWallet
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -56,10 +52,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.credentials.CredentialManager
 import com.example.R
-import com.example.data.DEFAULT_AIRTEL_NUMBER
-import com.example.data.DEFAULT_PRICE_TZS
-import com.example.data.DEFAULT_TELEBIRR_NUMBER
-import com.example.data.DEFAULT_TELEBIRR_PRICE_BIRR
 import com.example.data.LocalizationManager
 import com.example.data.TRIAL_DURATION_MS
 import com.example.data.attemptAutoSignIn
@@ -69,6 +61,7 @@ import com.example.ui.components.EksCrestLogo
 import com.example.ui.components.GlobalLanguagePickerSheet
 import com.example.ui.components.ReversedEksWordmark
 import com.example.ui.components.TrialCountdownBanner
+import com.example.ui.components.UnlockPremiumDetailsDialog
 import kotlinx.coroutines.delay
 import com.example.ui.theme.ChampagneGold
 import com.example.ui.theme.ChampagneGoldBright
@@ -95,6 +88,7 @@ fun AuthHomeScreen(
     var isLoading by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var showLanguagePicker by remember { mutableStateOf(false) }
+    var showUnlockPremiumDialog by remember { mutableStateOf(false) }
     val strings = LocalizationManager.stringsFor(languageCode)
     val selectedLang = LocalizationManager.languageByCode(languageCode)
     val installTimeMs = remember { getAppFirstInstallTimeMs(context) }
@@ -315,53 +309,36 @@ fun AuthHomeScreen(
 
             Spacer(Modifier.height(16.dp))
 
-            // Subscription Terms Overview right on Home Page
-            Column(
+            // Clean Unlock Premium Button (payment terms & contacts stay hidden until tapped)
+            OutlinedButton(
+                onClick = { showUnlockPremiumDialog = true },
+                shape = RoundedCornerShape(14.dp),
+                border = androidx.compose.foundation.BorderStroke(
+                    width = 1.4.dp,
+                    color = ChampagneGold.copy(alpha = 0.85f)
+                ),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = ObsidianSurfaceHigh,
+                    contentColor = ChampagneGoldBright
+                ),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(ObsidianSurfaceHigh)
-                    .border(1.dp, ObsidianBorder, RoundedCornerShape(20.dp))
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .height(52.dp)
+                    .testTag("auth_unlock_premium_button")
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(Icons.Filled.AccountBalanceWallet, contentDescription = null, tint = ChampagneGoldBright)
-                    Text(
-                        text = strings.authTermsTitle,
-                        style = MaterialTheme.typography.titleLarge,
-                        color = IvoryText
-                    )
-                }
-                Text(
-                    text = "$DEFAULT_PRICE_TZS TZS (Airtel)  •  $DEFAULT_TELEBIRR_PRICE_BIRR Birr (Telebirr) / month after your 1-week free trial",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = ChampagneGoldBright
+                Icon(
+                    imageVector = Icons.Filled.WorkspacePremium,
+                    contentDescription = null,
+                    tint = ChampagneGoldBright,
+                    modifier = Modifier.size(20.dp)
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    PaymentMiniCard(
-                        title = "Airtel Money • $DEFAULT_PRICE_TZS TZS",
-                        number = DEFAULT_AIRTEL_NUMBER,
-                        accent = Color(0xFFFF6B7A),
-                        modifier = Modifier.weight(1f)
-                    )
-                    PaymentMiniCard(
-                        title = "Telebirr • $DEFAULT_TELEBIRR_PRICE_BIRR Birr",
-                        number = DEFAULT_TELEBIRR_NUMBER,
-                        accent = StudioTeal,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                FeatureBullet(Icons.Filled.AutoAwesome, "Limitless full-length transcription during 7-day trial & paid Premium")
-                FeatureBullet(Icons.Filled.MusicNote, "Download 44.1 kHz playback-only WAV, MIDI & engraved PDF/XML")
-                FeatureBullet(Icons.Filled.School, "Multi-genre Academy with interactive playable diagrams & sound")
-                FeatureBullet(Icons.Filled.CheckCircle, "After 7 days without paying, transcription is limited to the first 10s only")
+                Spacer(Modifier.size(8.dp))
+                Text(
+                    text = "Unlock Premium",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = ChampagneGoldBright,
+                    fontWeight = FontWeight.SemiBold
+                )
             }
 
             Spacer(Modifier.height(24.dp))
@@ -375,35 +352,11 @@ fun AuthHomeScreen(
             onDismiss = { showLanguagePicker = false }
         )
     }
-}
 
-@Composable
-private fun PaymentMiniCard(
-    title: String,
-    number: String,
-    accent: Color,
-    modifier: Modifier = Modifier
-) {
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(ObsidianSurface)
-            .border(1.dp, accent.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
-            .padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp)
-    ) {
-        Text(title, style = MaterialTheme.typography.labelSmall, color = accent)
-        Text(number, style = MaterialTheme.typography.labelMedium, color = IvoryText)
-    }
-}
-
-@Composable
-private fun FeatureBullet(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Icon(icon, contentDescription = null, tint = EmeraldLive, modifier = Modifier.size(16.dp))
-        Text(text, style = MaterialTheme.typography.bodyMedium, color = ParchmentMuted)
+    if (showUnlockPremiumDialog) {
+        UnlockPremiumDetailsDialog(
+            onDismiss = { showUnlockPremiumDialog = false },
+            onContinueToSignIn = { showUnlockPremiumDialog = false }
+        )
     }
 }

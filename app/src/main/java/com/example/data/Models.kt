@@ -12,6 +12,8 @@ import com.google.firebase.firestore.ServerTimestamp
 const val BOOTSTRAPPED_ADMIN_EMAIL = "kelvin062007@gmail.com"
 const val DEFAULT_PRICE_TZS = 25000L
 const val DEFAULT_TELEBIRR_PRICE_BIRR = 2200L
+const val DEFAULT_LIFETIME_PRICE_TZS = 350000L
+const val DEFAULT_LIFETIME_PRICE_BIRR = 21700L
 const val DEFAULT_AIRTEL_NUMBER = "+255666583748"
 const val DEFAULT_TELEBIRR_NUMBER = "+251906566137"
 const val DEFAULT_TRIAL_DAYS = 7L
@@ -99,6 +101,16 @@ fun defaultPaymentMethods(
     )
 )
 
+fun lifetimePriceFor(method: PaymentMethodConfig): Long {
+    val isBirr = method.name.contains("telebirr", ignoreCase = true) ||
+        method.currency.equals("birr", ignoreCase = true) ||
+        method.currency.equals("etb", ignoreCase = true)
+    return if (isBirr) DEFAULT_LIFETIME_PRICE_BIRR else DEFAULT_LIFETIME_PRICE_TZS
+}
+
+fun formatCurrencyAmount(amount: Long): String =
+    java.text.NumberFormat.getIntegerInstance(java.util.Locale.US).format(amount.coerceAtLeast(0L))
+
 @Keep
 @IgnoreExtraProperties
 data class UserProfile(
@@ -147,7 +159,7 @@ data class AppSettings(
     val telebirrNumber: String = DEFAULT_TELEBIRR_NUMBER,
     val telebirrPriceBirr: Long = DEFAULT_TELEBIRR_PRICE_BIRR,
     val paymentMethods: List<Map<String, Any>> = emptyList(),
-    val paymentTerms: String = "Pay $DEFAULT_PRICE_TZS TZS via Airtel Money ($DEFAULT_AIRTEL_NUMBER) or $DEFAULT_TELEBIRR_PRICE_BIRR Birr via Telebirr ($DEFAULT_TELEBIRR_NUMBER). Submit your transaction reference below for activation. New members enjoy a 7-day full Premium free trial.",
+    val paymentTerms: String = "Monthly: 25,000 TZS (Airtel Money) or 2,200 Birr (Telebirr). Lifetime: 350,000 TZS (Airtel Money) or 21,700 Birr (Telebirr). Tap a payment option to view exact amount & number, then submit your transaction reference for activation. New members enjoy a 7-day full Premium free trial.",
     val trialDays: Long = DEFAULT_TRIAL_DAYS,
     val expiredPreviewSeconds: Long = DEFAULT_EXPIRED_PREVIEW_SECONDS,
     val autoBonusEnabled: Boolean = false,

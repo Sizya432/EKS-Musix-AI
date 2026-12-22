@@ -36,6 +36,8 @@ import com.example.data.TranscriptionRecord
 import com.example.data.UserProfile
 import com.example.data.computeAccessStatus
 import com.example.data.discountedPrice
+import com.example.data.formatCurrencyAmount
+import com.example.data.lifetimePriceFor
 import com.example.data.meterSubdivisionLabel
 import com.example.data.normalizeTimeSignature
 import com.example.data.parseSafeHttpUrl
@@ -830,12 +832,22 @@ class EksViewModel(
         }
     }
 
-    fun submitPayment(method: PaymentMethodConfig, phone: String, reference: String) {
+    fun submitPayment(
+        method: PaymentMethodConfig,
+        phone: String,
+        reference: String,
+        isLifetime: Boolean = false
+    ) {
         viewModelScope.launch {
-            val amount = discountedPrice(method.price, userProfile.value)
+            val basePrice = if (isLifetime) lifetimePriceFor(method) else method.price
+            val amount = discountedPrice(basePrice, userProfile.value)
             val currency = method.currency.ifBlank { "TZS" }
-            repository.submitPayment(method.name, phone, reference, amount, currency)
-                .onSuccess { showToast("Payment reference submitted ($amount $currency via ${method.name})! Admin will verify shortly.") }
+            val providerLabel = if (isLifetime) "${method.name} (Lifetime)" else method.name
+            repository.submitPayment(providerLabel, phone, reference, amount, currency)
+                .onSuccess {
+                    val planWord = if (isLifetime) "Lifetime" else "Monthly"
+                    showToast("$planWord payment reference submitted (${formatCurrencyAmount(amount)} $currency via ${method.name})! Admin will verify shortly.")
+                }
                 .onFailure { showToast(it.localizedMessage ?: "Submission failed.") }
         }
     }
