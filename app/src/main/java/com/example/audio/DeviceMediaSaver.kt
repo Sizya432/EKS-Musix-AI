@@ -99,15 +99,16 @@ object DeviceMediaSaver {
     }
 
     fun inferMediaMimeType(displayName: String, rawMimeType: String?): String? {
-        val cleaned = rawMimeType?.trim()?.lowercase(Locale.ROOT)
-        if (!cleaned.isNullOrEmpty() && cleaned != "application/octet-stream" && cleaned != "*/*") {
-            return cleaned
-        }
+        val cleaned = rawMimeType?.trim()?.lowercase(Locale.ROOT)?.substringBefore(';')?.trim()
+        val fromRaw = cleaned
+            ?.takeIf { it.isNotEmpty() && it != "application/octet-stream" && it != "*/*" }
+            ?.let { canonicalizeGeminiMimeType(it) }
+        if (fromRaw != null) return fromRaw
+
         val ext = displayName.substringAfterLast('.', "").lowercase(Locale.ROOT)
         return when (ext) {
             "mp3" -> "audio/mpeg"
-            "m4a", "mp4a" -> "audio/mp4"
-            "aac" -> "audio/aac"
+            "m4a", "mp4a", "aac" -> if (ext == "aac") "audio/aac" else "audio/mp4"
             "wav", "wave" -> "audio/wav"
             "flac" -> "audio/flac"
             "ogg", "oga" -> "audio/ogg"
@@ -116,12 +117,44 @@ object DeviceMediaSaver {
             "wma" -> "audio/x-ms-wma"
             "aiff", "aif" -> "audio/aiff"
             "mp4", "m4v" -> "video/mp4"
-            "mov" -> "video/quicktime"
+            "mov" -> "video/mov"
             "mkv" -> "video/x-matroska"
             "webm" -> "video/webm"
-            "3gp" -> "video/3gpp"
-            "avi" -> "video/x-msvideo"
+            "3gp", "3gpp" -> "video/3gpp"
+            "avi" -> "video/avi"
+            "wmv" -> "video/wmv"
+            "flv" -> "video/x-flv"
+            "mpeg", "mpg" -> "video/mpeg"
             else -> cleaned?.takeIf { it.isNotEmpty() && it != "*/*" }
+        }
+    }
+
+    /**
+     * Maps non-canonical Android ContentResolver MIME aliases (e.g., audio/x-m4a, audio/x-wav)
+     * to canonical MIME strings accepted by Gemini inlineData, returning null for unsupported containers.
+     */
+    fun canonicalizeGeminiMimeType(rawMime: String): String? {
+        val base = rawMime.trim().lowercase(Locale.ROOT).substringBefore(';').trim()
+        return when (base) {
+            "audio/mpeg", "audio/mpeg3", "audio/x-mpeg-3", "audio/x-mpeg", "audio/mp3" -> "audio/mpeg"
+            "audio/mp4", "audio/x-m4a", "audio/m4a", "audio/mp4a-latm", "audio/x-mp4" -> "audio/mp4"
+            "audio/wav", "audio/wave", "audio/x-wav", "audio/x-pn-wav" -> "audio/wav"
+            "audio/aac", "audio/x-aac", "audio/aacp" -> "audio/aac"
+            "audio/flac", "audio/x-flac" -> "audio/flac"
+            "audio/ogg", "application/ogg", "audio/x-ogg" -> "audio/ogg"
+            "audio/opus", "audio/x-opus" -> "audio/opus"
+            "audio/aiff", "audio/x-aiff", "audio/aif" -> "audio/aiff"
+            "audio/webm" -> "audio/webm"
+            "audio/l16", "audio/alaw", "audio/mulaw" -> base
+            "video/mp4", "video/x-m4v", "video/m4v", "video/mp4v-es" -> "video/mp4"
+            "video/quicktime", "video/mov", "video/x-quicktime" -> "video/mov"
+            "video/mpeg", "video/mpg" -> "video/mpeg"
+            "video/avi", "video/x-msvideo", "video/msvideo" -> "video/avi"
+            "video/x-flv" -> "video/x-flv"
+            "video/webm" -> "video/webm"
+            "video/wmv", "video/x-ms-wmv" -> "video/wmv"
+            "video/3gpp", "video/3gpp2", "video/3gp" -> "video/3gpp"
+            else -> null
         }
     }
 }

@@ -10,6 +10,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.audio.DeviceMediaSaver
 import com.example.audio.LessonVideoExporter
+import com.example.audio.MediaAudioExtractor
 import com.example.audio.MidiExporter
 import com.example.audio.PianoRollVideoExporter
 import com.example.audio.PianoSynthEngine
@@ -23,6 +24,7 @@ import com.example.data.AdminSecurityLock
 import com.example.data.AiMusicRepository
 import com.example.data.AiTaskState
 import com.example.data.AppSettings
+import com.example.data.MAX_INLINE_AUDIO_BYTES
 import com.example.data.BOOTSTRAPPED_ADMIN_EMAIL
 import com.example.data.BonusCode
 import com.example.data.EksRepository
@@ -78,6 +80,13 @@ data class PendingExport(
     val fileName: String,
     val mimeType: String,
     val bytes: ByteArray
+)
+
+private data class PreparedMedia(
+    val bytes: ByteArray?,
+    val mime: String?,
+    val dur: Double?,
+    val oversized: Boolean
 )
 
 class EksViewModel(
@@ -359,32 +368,22 @@ class EksViewModel(
                 } catch (_: SecurityException) {
                     // Not all pickers offer persistable URI grants; ignore safely
                 }
-                val resolvedMime = DeviceMediaSaver.inferMediaMimeType(displayName, mimeType)
-                val (bytes, durationSec, oversized) = withContext(Dispatchers.IO) {
-                    val stream = context.contentResolver.openInputStream(uri)
-                        ?: throw IllegalStateException("Could not open the selected file. Please pick a local audio or video file.")
-                    var tooLarge = false
-                    val readBytes = stream.use { input ->
-                        val maxRead = 14 * 1024 * 1024
-                        val out = java.io.ByteArrayOutputStream()
-                        val buf = ByteArray(16 * 1024)
-                        var total = 0
-                        while (true) {
-                            val r = input.read(buf)
-                            if (r <= 0) break
-                            total += r
-                            if (total > maxRead) {
-                                tooLarge = true
-                                break
-                            }
-                            out.write(buf, 0, r)
-                        }
-                        if (!tooLarge) out.toByteArray() else null
-                    }
+                val access = accessStatus.value
+                val limitSec = if (access.hasFullAccess) null else access.previewLimitSeconds
+                val rawResolvedMime = DeviceMediaSaver.inferMediaMimeType(displayName, mimeType)
+                val isVideoInput = rawResolvedMime?.startsWith("video/") == true ||
+                    mimeType?.lowercase()?.startsWith("video/") == true
+
+                val (bytes, effectiveMime, durationSec, oversized) = withContext(Dispatchers.IO) {
                     val probedDuration = try {
                         val retriever = MediaMetadataRetriever()
                         try {
-                            retriever.setDataSource(context, uri)
+                            try {
+                                retriever.setDataSource(context, uri)
+                            } catch (_: Exception) {
+                                val pfd = context.contentResolver.openFileDescriptor(uri, "r")
+                                pfd?.use { retriever.setDataSource(it.fileDescriptor) }
+                            }
                             val rawMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
                             rawMs?.takeIf { it > 0L }?.let { it / 1000.0 }
                         } finally {
@@ -393,21 +392,76 @@ class EksViewModel(
                     } catch (_: Exception) {
                         null
                     }
-                    Triple(readBytes, probedDuration, tooLarge)
+
+                    // For videos or oversized audio files, losslessly extract the AAC audio track first
+                    // so huge phone recordings shrink down to a crisp ~1-4 MB audio/mp4 payload.
+                    var finalBytes: ByteArray? = null
+                    var finalMime: String? = rawResolvedMime
+                    var tooLarge = false
+
+                    if (isVideoInput) {
+                        val extracted = MediaAudioExtractor.extractAacAudioTrack(
+                            context = context,
+                            uri = uri,
+                            maxBytes = MAX_INLINE_AUDIO_BYTES,
+                            maxDurationSeconds = limitSec
+                        )
+                        if (extracted != null) {
+                            finalBytes = extracted.bytes
+                            finalMime = extracted.mimeType
+                        }
+                    }
+
+                    if (finalBytes == null) {
+                        val stream = context.contentResolver.openInputStream(uri)
+                            ?: throw IllegalStateException("Could not open the selected file. Please pick a local audio or video file.")
+                        finalBytes = stream.use { input ->
+                            val out = java.io.ByteArrayOutputStream()
+                            val buf = ByteArray(16 * 1024)
+                            var total = 0
+                            while (true) {
+                                val r = input.read(buf)
+                                if (r <= 0) break
+                                total += r
+                                if (total > MAX_INLINE_AUDIO_BYTES) {
+                                    tooLarge = true
+                                    break
+                                }
+                                out.write(buf, 0, r)
+                            }
+                            if (!tooLarge) out.toByteArray() else null
+                        }
+                        if (tooLarge) {
+                            val extracted = MediaAudioExtractor.extractAacAudioTrack(
+                                context = context,
+                                uri = uri,
+                                maxBytes = MAX_INLINE_AUDIO_BYTES,
+                                maxDurationSeconds = limitSec
+                            )
+                            if (extracted != null) {
+                                finalBytes = extracted.bytes
+                                finalMime = extracted.mimeType
+                                tooLarge = false
+                            }
+                        }
+                    }
+
+                    PreparedMedia(finalBytes, finalMime, probedDuration, tooLarge)
                 }
+
                 if (!oversized && (bytes == null || bytes.isEmpty())) {
                     _aiState.value = AiTaskState.Error("The selected file appears to be empty or unreadable.")
                     return@launch
                 }
-                val access = accessStatus.value
-                val limitSec = if (access.hasFullAccess) null else access.previewLimitSeconds
                 val langName = LocalizationManager.languageByCode(_selectedLanguageCode.value).name
+                val mbSize = bytes?.let { String.format(java.util.Locale.US, "%.1f MB", it.size / (1024.0 * 1024.0)) }.orEmpty()
                 _aiState.value = AiTaskState.Loading(
-                    if (oversized) "Large file detected (>14 MB) — analyzing metadata & structure…"
-                    else if (limitSec != null) "Transcribing first ${limitSec}s preview (trial ended — upgrade for limitless transcription)…"
+                    if (oversized) "Large file (>8 MB) — analyzing metadata & full song structure…"
+                    else if (limitSec != null) "Transcribing first ${limitSec}s preview (trial ended — upgrade for limitless)…"
                     else {
-                        val durLabel = durationSec?.let { " (${it.toInt()}s)" }.orEmpty()
-                        "Limitless full-length transcription$durLabel in progress…"
+                        val durLabel = durationSec?.let { " • ${it.toInt()}s" }.orEmpty()
+                        val sizeLabel = if (mbSize.isNotEmpty()) " ($mbSize$durLabel)" else ""
+                        "Limitless full-length transcription$sizeLabel in progress…"
                     }
                 )
                 val record = aiRepository.transcribeMedia(
@@ -415,7 +469,7 @@ class EksViewModel(
                     sourceLabel = displayName,
                     sourceType = "local",
                     mediaBytes = bytes,
-                    mimeType = resolvedMime,
+                    mimeType = effectiveMime,
                     userNotes = userNotes,
                     languageName = langName,
                     maxSecondsLimit = limitSec,
@@ -432,12 +486,12 @@ class EksViewModel(
                 )
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "AI transcription timed out", e)
-                _aiState.value = AiTaskState.Error("Transcription timed out. Please try a shorter clip or retry.")
+                _aiState.value = AiTaskState.Error(AiMusicRepository.describeAiFailure(e))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Local media transcription failed", e)
-                _aiState.value = AiTaskState.Error(e.localizedMessage ?: "Transcription failed.")
+                Log.e(TAG, "Local media transcription failed: ${e.javaClass.name}: ${e.message}", e)
+                _aiState.value = AiTaskState.Error(AiMusicRepository.describeAiFailure(e))
             }
         }
     }
@@ -470,12 +524,12 @@ class EksViewModel(
                     "Generated arrangement for link (${record.timeSignature} • ${record.keySignature} • ${record.tempoBpm} BPM)"
                 )
             } catch (e: TimeoutCancellationException) {
-                _aiState.value = AiTaskState.Error("AI analysis timed out. Please retry.")
+                _aiState.value = AiTaskState.Error(AiMusicRepository.describeAiFailure(e))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Social transcription failed", e)
-                _aiState.value = AiTaskState.Error(e.localizedMessage ?: "Link analysis failed.")
+                Log.e(TAG, "Social transcription failed: ${e.javaClass.name}: ${e.message}", e)
+                _aiState.value = AiTaskState.Error(AiMusicRepository.describeAiFailure(e))
             }
         }
     }

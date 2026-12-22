@@ -1,14 +1,17 @@
 package com.example.data
 
 import android.util.Log
+import com.example.audio.DeviceMediaSaver
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.ResponseStoppedException
 import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.ThinkingLevel
+import com.google.firebase.ai.type.UnknownException
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
@@ -18,12 +21,14 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
+import java.io.IOException
 
 private const val TAG = "AiMusicRepo"
-private const val PRIMARY_TIMEOUT_MS = 60_000L
-private const val FALLBACK_TIMEOUT_MS = 90_000L
-private const val MAX_INLINE_BYTES = 14 * 1024 * 1024 // keep safely under 20MB inline limit
+private const val PRIMARY_TIMEOUT_MS = 45_000L
+private const val FALLBACK_TIMEOUT_MS = 45_000L
+const val MAX_INLINE_AUDIO_BYTES = 8 * 1024 * 1024 // ~10.6 MB base64, safely under 20 MB HTTP ceiling
 
 private val TRANSIENT_HTTP_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_HTTP_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -62,7 +67,7 @@ class AiMusicRepository {
                         "hand" to Schema.enumeration(listOf("RH", "LH"), description = "Treble right hand RH or bass left hand LH")
                     )
                 ),
-                description = "Polyphonic Grand Staff piano-roll notes covering the requested duration (up to 420 notes for full-length Premium songs: RH melody + LH chords/bass aligned to every measure)"
+                description = "Polyphonic Grand Staff piano-roll notes covering the requested duration (up to 200 concise notes across intro, verse, chorus, bridge, and outro: RH melody + LH chords/bass aligned to every measure)"
             )
         )
     )
@@ -85,7 +90,7 @@ class AiMusicRepository {
     private fun transcriptionConfig(level: ThinkingLevel) = generationConfig {
         responseMimeType = "application/json"
         responseSchema = transcriptionSchema
-        maxOutputTokens = 16384
+        maxOutputTokens = 8192
         thinkingConfig = thinkingConfig { thinkingLevel = level }
     }
 
@@ -150,6 +155,14 @@ class AiMusicRepository {
             if ("app check" in msg || NON_TRANSIENT_HTTP_REGEX.containsMatchIn(msg)) return false
             return TRANSIENT_HTTP_REGEX.containsMatchIn(msg) || TRANSIENT_PHRASES.any { it in msg }
         }
+        if (e is UnknownException) {
+            val cause = e.cause
+            val combined = "${e.message.orEmpty()} ${cause?.message.orEmpty()}".lowercase()
+            if ("app check" in combined || NON_TRANSIENT_HTTP_REGEX.containsMatchIn(combined)) return false
+            return cause is IOException ||
+                TRANSIENT_PHRASES.any { it in combined } ||
+                "timeout" in combined || "eof" in combined || "reset" in combined || "connection" in combined
+        }
         return false
     }
 
@@ -192,15 +205,13 @@ class AiMusicRepository {
             } else {
                 "Transcribe the ENTIRE piece from start to finish with NO artificial time limit (all sections — intro, verse, chorus, bridge, and ending) without truncating early."
             }
-            "LIMITLESS FULL-LENGTH TRANSCRIPTION (1-WEEK TRIAL / PREMIUM): $durHint Produce up to 420 expressive polyphonic notes (RH melody + LH chords/bass) spanning the complete song timeline accurately."
+            "LIMITLESS FULL-LENGTH TRANSCRIPTION (1-WEEK TRIAL / PREMIUM): $durHint Produce up to 200 expressive polyphonic notes (RH melody + LH chords/bass) distributed across the complete song timeline so the entire arrangement is represented cleanly without truncation."
         }
 
-        val supportedInlineMime = mimeType?.lowercase()?.takeIf {
-            it.startsWith("audio/") || it.startsWith("video/")
-        }
+        val supportedInlineMime = mimeType?.let { DeviceMediaSaver.canonicalizeGeminiMimeType(it) }
         val canAttachInline = mediaBytes != null &&
             mediaBytes.isNotEmpty() &&
-            mediaBytes.size <= MAX_INLINE_BYTES &&
+            mediaBytes.size <= MAX_INLINE_AUDIO_BYTES &&
             supportedInlineMime != null
 
         val promptText = buildString {
@@ -242,7 +253,11 @@ class AiMusicRepository {
 
         if (jsonText.isBlank()) throw IllegalStateException("AI returned an empty transcription.")
 
-        val obj = JSONObject(stripJsonFences(jsonText))
+        val obj = try {
+            JSONObject(stripJsonFences(jsonText))
+        } catch (je: JSONException) {
+            throw IllegalStateException("Transcription response was cut off before finishing. Please try a shorter clip or retry.", je)
+        }
         val rawNotes = obj.optJSONArray("notes") ?: JSONArray()
         val bpm = obj.optLong("tempoBpm", 112L).coerceIn(40L, 240L)
         val maxBeatLimit = maxSecondsLimit?.let { (it * bpm) / 60.0 }
@@ -380,5 +395,38 @@ class AiMusicRepository {
             if (s.isNotEmpty()) out.add(s)
         }
         return out
+    }
+
+    companion object {
+        fun describeAiFailure(e: Throwable): String {
+            val msg = e.message.orEmpty()
+            val cause = e.cause
+            val causeMsg = cause?.message.orEmpty()
+            val combined = "$msg $causeMsg".lowercase()
+
+            return when {
+                e is TimeoutCancellationException || e is RequestTimeoutException || "timeout" in combined ->
+                    "Upload timed out. Check your connection or try a shorter audio clip (under 8 MB)."
+                e is QuotaExceededException || "quota" in combined || "429" in combined ->
+                    "AI service is temporarily busy (rate limit). Please wait a moment and try again."
+                e is ResponseStoppedException ->
+                    "The song was too dense for one pass. Please try a shorter clip or retry."
+                "app check" in combined || "403" in combined || "attestation" in combined ->
+                    "Security verification (App Check) failed (${causeMsg.ifBlank { "HTTP 403" }}). Ensure you are on the latest installed build."
+                "413" in combined || "payload too large" in combined || "request entity too large" in combined ->
+                    "Uploaded media is too large for inline analysis. Try a compressed MP3/M4A file under 8 MB."
+                "mime" in combined || "unsupported" in combined && "format" in combined ->
+                    "Unsupported media format. Convert to MP3, M4A, WAV, or MP4 and try again."
+                cause is IOException || "eof" in combined || "connection reset" in combined || "unable to resolve host" in combined ->
+                    "Network dropped during media upload (${cause?.javaClass?.simpleName ?: "IO"}). Check your internet and retry."
+                e is UnknownException && cause != null -> {
+                    val detail = causeMsg.take(110).ifBlank { cause.javaClass.simpleName }
+                    "Upload analysis failed: $detail"
+                }
+                msg.isNotBlank() && !msg.equals("Something unexpected happened.", ignoreCase = true) -> msg.take(160)
+                causeMsg.isNotBlank() -> "Upload analysis failed: ${causeMsg.take(120)}"
+                else -> "Upload analysis failed (${e.javaClass.simpleName}). Try a smaller MP3/M4A clip and check your connection."
+            }
+        }
     }
 }

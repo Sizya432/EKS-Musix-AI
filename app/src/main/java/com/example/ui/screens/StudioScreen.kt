@@ -12,11 +12,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -246,17 +248,19 @@ fun StudioScreen(
                             contentColor = ObsidianVoid
                         ),
                         shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp)
+                            .heightIn(min = 52.dp)
                             .testTag("upload_local_media_button")
                     ) {
                         Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            if (access.hasFullAccess) "${strings.uploadMedia} • ${strings.uploadLimitlessTag}"
+                            text = if (access.hasFullAccess) "${strings.uploadMedia} • ${strings.uploadLimitlessTag}"
                             else "${strings.uploadMedia} • ${String.format(strings.uploadPreviewTag, access.previewLimitSeconds)}",
-                            style = MaterialTheme.typography.labelLarge
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 2
                         )
                     }
 
@@ -323,11 +327,20 @@ fun StudioScreen(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = EmeraldLive
                             )
-                            is AiTaskState.Error -> Text(
-                                text = st.message,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = CrimsonAlert
-                            )
+                            is AiTaskState.Error -> Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(CrimsonContainer)
+                                    .border(1.dp, CrimsonAlert.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                                    .padding(10.dp)
+                            ) {
+                                Text(
+                                    text = st.message,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = IvoryText
+                                )
+                            }
                             AiTaskState.Idle -> Unit
                         }
                     }
