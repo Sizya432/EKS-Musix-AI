@@ -38,6 +38,14 @@ class EksRepository(
             ?: throw IllegalStateException("Please sign in with Google first.")
     }
 
+    private fun requireAdmin(): String {
+        val user = auth.currentUser ?: throw IllegalStateException("Please sign in with Google first.")
+        if (!user.email.equals(BOOTSTRAPPED_ADMIN_EMAIL, ignoreCase = true)) {
+            throw SecurityException("Access denied: Administrator privileges required.")
+        }
+        return user.uid
+    }
+
     private fun generateRandomCode(prefix: String, segments: Int = 2): String {
         val alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
         val cleanPrefix = prefix.uppercase().replace(Regex("[^A-Z0-9-]"), "").trimEnd('-')
@@ -325,10 +333,11 @@ class EksRepository(
         return try {
             val user = auth.currentUser ?: throw IllegalStateException("Please sign in first.")
             val uid = user.uid
-            val cleanProvider = if (provider == "Telebirr") "Telebirr" else "Airtel Money"
+            val cleanProvider = provider.trim().take(48).ifBlank { "Airtel Money" }
             val cleanPhone = payerPhone.trim()
             val cleanRef = referenceCode.trim()
-            val cleanCurrency = currency.trim().take(12).ifBlank { if (cleanProvider == "Telebirr") "Birr" else "TZS" }
+            val cleanCurrency = currency.trim().take(16).ifBlank { "TZS" }
+            require(cleanProvider.length in 2..48) { "Select a valid payment method." }
             require(cleanPhone.length in 5..32) { "Enter a valid phone number." }
             require(cleanRef.length in 3..80) { "Enter the transaction reference code." }
             val docRef = db.collection("payment_submissions").document()
@@ -395,7 +404,22 @@ class EksRepository(
                     "createdAt" to FieldValue.serverTimestamp()
                 )
             )
-            if (bonus.grantLifetime) {
+            val isDiscount = bonus.benefitType == "discount"
+            val pct = bonus.discountPercent.coerceIn(1L, 100L)
+            if (isDiscount) {
+                val days = bonus.grantDays.coerceIn(1L, 3650L)
+                val expiry = now + (days * 86_400_000L)
+                batch.update(
+                    userRef,
+                    mapOf(
+                        "lastRedeemedCode" to code,
+                        "activeDiscountPercent" to pct,
+                        "activeDiscountCode" to code,
+                        "activeDiscountExpiresAtMs" to expiry,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            } else if (bonus.grantLifetime) {
                 batch.update(
                     userRef,
                     mapOf(
@@ -420,10 +444,10 @@ class EksRepository(
                 )
             }
             batch.commit().await()
-            val message = if (bonus.grantLifetime) {
-                "Lifetime Premium unlocked permanently!"
-            } else {
-                "Activated +${bonus.grantDays} days of Premium access!"
+            val message = when {
+                isDiscount -> "Discount unlocked! ${pct}% OFF all payment methods for ${bonus.grantDays.coerceAtLeast(1L)} days!"
+                bonus.grantLifetime -> "Lifetime Premium unlocked permanently!"
+                else -> "Activated +${bonus.grantDays} days of Premium access!"
             }
             Result.success(message)
         } catch (e: CancellationException) {
@@ -438,22 +462,31 @@ class EksRepository(
     suspend fun saveAppSettings(settings: AppSettings): Result<Unit> {
         val path = "app_config/settings"
         return try {
-            requireUserId()
+            requireAdmin()
+            val methods = settings.resolvedPaymentMethods().take(15)
+            val airtel = methods.firstOrNull { it.name.contains("airtel", ignoreCase = true) }
+            val telebirr = methods.firstOrNull { it.name.contains("telebirr", ignoreCase = true) }
+            val autoType = if (settings.autoBonusType == "discount") "discount" else "free"
             val payload = mapOf(
-                "priceTzs" to settings.priceTzs.coerceIn(0L, 100_000_000L),
-                "currency" to settings.currency.trim().take(12).ifBlank { "TZS" },
+                "priceTzs" to (airtel?.price ?: settings.priceTzs).coerceIn(0L, 100_000_000L),
+                "currency" to (airtel?.currency ?: settings.currency).trim().take(12).ifBlank { "TZS" },
                 "planDurationDays" to settings.planDurationDays.coerceIn(1L, 3650L),
-                "airtelNumber" to settings.airtelNumber.trim().take(30),
-                "telebirrNumber" to settings.telebirrNumber.trim().take(30),
-                "telebirrPriceBirr" to settings.telebirrPriceBirr.coerceIn(0L, 100_000_000L),
+                "airtelNumber" to (airtel?.number ?: settings.airtelNumber).trim().take(30),
+                "telebirrNumber" to (telebirr?.number ?: settings.telebirrNumber).trim().take(30),
+                "telebirrPriceBirr" to (telebirr?.price ?: settings.telebirrPriceBirr).coerceIn(0L, 100_000_000L),
+                "paymentMethods" to methods.map { it.toMap() },
                 "paymentTerms" to settings.paymentTerms.trim().take(1900),
                 "trialDays" to settings.trialDays.coerceIn(0L, 90L),
                 "expiredPreviewSeconds" to settings.expiredPreviewSeconds.coerceIn(5L, 120L),
                 "autoBonusEnabled" to settings.autoBonusEnabled,
                 "autoBonusCode" to settings.autoBonusCode.trim().uppercase().take(60),
+                "autoBonusType" to autoType,
+                "autoBonusPercent" to settings.autoBonusPercent.coerceIn(1L, 100L),
                 "autoBonusGrantDays" to settings.autoBonusGrantDays.coerceIn(0L, 3650L),
                 "autoBonusOfferEndsAtMs" to settings.autoBonusOfferEndsAtMs.coerceAtLeast(0L),
                 "autoBonusMessage" to settings.autoBonusMessage.trim().take(480),
+                "apkDownloadUrl" to (parseSafeHttpUrl(settings.apkDownloadUrl)?.take(500).orEmpty()),
+                "shareMessage" to settings.shareMessage.trim().ifBlank { DEFAULT_SHARE_MESSAGE }.take(600),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             db.document(path).set(payload).await()
@@ -468,25 +501,37 @@ class EksRepository(
 
     suspend fun createBonusCode(
         prefix: String,
-        grantLifetime: Boolean,
-        grantDays: Long,
-        offerSpanHours: Long,
-        maxUses: Long,
-        label: String,
+        benefitType: String = "free",
+        discountPercent: Long = 100L,
+        grantLifetime: Boolean = false,
+        grantDays: Long = 7L,
+        offerSpanHours: Long = 24L,
+        maxUses: Long = 500L,
+        label: String = "",
         autoGenerated: Boolean = false
     ): Result<String> {
         var path = "bonus_codes"
         return try {
-            val uid = requireUserId()
-            val code = generateRandomCode(if (grantLifetime) "EKS-LIFE" else prefix)
+            val uid = requireAdmin()
+            val cleanType = if (benefitType == "discount") "discount" else "free"
+            val cleanPct = if (cleanType == "discount") discountPercent.coerceIn(1L, 99L) else 100L
+            val effectiveLifetime = cleanType == "free" && grantLifetime
+            val codePrefix = when {
+                effectiveLifetime -> "EKS-LIFE"
+                cleanType == "discount" -> if (prefix.isBlank()) "EKS-OFF$cleanPct" else prefix
+                else -> prefix.ifBlank { "EKS-FREE" }
+            }
+            val code = generateRandomCode(codePrefix)
             path = "bonus_codes/$code"
             val expiresAtMs = if (offerSpanHours <= 0L) 0L
             else System.currentTimeMillis() + (offerSpanHours * 3_600_000L)
             val payload = mapOf(
                 "code" to code,
                 "active" to true,
-                "grantLifetime" to grantLifetime,
-                "grantDays" to if (grantLifetime) 0L else grantDays.coerceIn(1L, 3650L),
+                "benefitType" to cleanType,
+                "discountPercent" to cleanPct,
+                "grantLifetime" to effectiveLifetime,
+                "grantDays" to if (effectiveLifetime) 0L else grantDays.coerceIn(1L, 3650L),
                 "maxUses" to maxUses.coerceIn(1L, 1_000_000L),
                 "label" to label.trim().take(110),
                 "expiresAtMs" to expiresAtMs,
@@ -508,38 +553,58 @@ class EksRepository(
     suspend fun toggleAutoBonusCampaign(
         currentSettings: AppSettings,
         enabled: Boolean,
+        benefitType: String,
+        discountPercent: Long,
         grantDays: Long,
         offerSpanHours: Long,
         message: String
     ): Result<String> {
         return try {
+            requireAdmin()
             if (!enabled) {
                 saveAppSettings(currentSettings.copy(autoBonusEnabled = false)).getOrThrow()
                 return Result.success("Auto bonus campaign turned OFF.")
             }
+            val cleanType = if (benefitType == "discount") "discount" else "free"
+            val cleanPct = if (cleanType == "discount") discountPercent.coerceIn(1L, 99L) else 100L
             val spanHours = offerSpanHours.coerceIn(1L, 720L)
+            val labelText = if (cleanType == "discount") {
+                "Auto Discount (${cleanPct}% OFF for ${grantDays}d)"
+            } else {
+                "Auto Free Bonus (${grantDays}d)"
+            }
             val code = createBonusCode(
-                prefix = "EKS-AUTO",
+                prefix = if (cleanType == "discount") "EKS-OFF" else "EKS-AUTO",
+                benefitType = cleanType,
+                discountPercent = cleanPct,
                 grantLifetime = false,
                 grantDays = grantDays,
                 offerSpanHours = spanHours,
                 maxUses = 100_000L,
-                label = "Auto Login Bonus (${grantDays}d)",
+                label = labelText,
                 autoGenerated = true
             ).getOrThrow()
             val offerEndsAt = System.currentTimeMillis() + (spanHours * 3_600_000L)
+            val defaultBanner = if (cleanType == "discount") {
+                "Flash Discount! Redeem code $code within ${spanHours}h for ${cleanPct}% OFF Premium."
+            } else {
+                "Welcome bonus! Redeem code $code within ${spanHours}h for +$grantDays days FREE Premium."
+            }
             saveAppSettings(
                 currentSettings.copy(
                     autoBonusEnabled = true,
                     autoBonusCode = code,
+                    autoBonusType = cleanType,
+                    autoBonusPercent = cleanPct,
                     autoBonusGrantDays = grantDays,
                     autoBonusOfferEndsAtMs = offerEndsAt,
-                    autoBonusMessage = message.ifBlank {
-                        "Welcome bonus! Redeem code $code within ${spanHours}h for +$grantDays days Premium."
-                    }
+                    autoBonusMessage = message.ifBlank { defaultBanner }
                 )
             ).getOrThrow()
-            Result.success("Auto bonus ON! Live code $code broadcast for ${spanHours}h.")
+            Result.success(
+                if (cleanType == "discount") "Auto discount ON! ${cleanPct}% OFF code $code live for ${spanHours}h."
+                else "Auto free bonus ON! Code $code (+${grantDays}d) live for ${spanHours}h."
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -551,7 +616,7 @@ class EksRepository(
     suspend fun setBonusCodeActive(code: String, active: Boolean): Result<Unit> {
         val path = "bonus_codes/$code"
         return try {
-            requireUserId()
+            requireAdmin()
             db.document(path).update(
                 mapOf("active" to active, "updatedAt" to FieldValue.serverTimestamp())
             ).await()
@@ -571,7 +636,7 @@ class EksRepository(
     ): Result<Unit> {
         val path = "payment_submissions/${submission.id}"
         return try {
-            requireUserId()
+            requireAdmin()
             val batch = db.batch()
             val subRef = db.collection("payment_submissions").document(submission.id)
             batch.update(

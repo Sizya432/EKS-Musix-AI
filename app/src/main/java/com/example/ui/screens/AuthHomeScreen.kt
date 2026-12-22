@@ -320,9 +320,9 @@ fun AuthHomeScreen(
                         modifier = Modifier.weight(1f)
                     )
                 }
-                FeatureBullet(Icons.Filled.AutoAwesome, "Upload any local audio/video format or paste social media links")
-                FeatureBullet(Icons.Filled.MusicNote, "Download playback-only WAV audio, MIDI & Concert Engraved PDF/XML")
-                FeatureBullet(Icons.Filled.School, "Multi-genre Academy (Classical, Pop, Rock, Jazz, Afrobeat, Bongo Flava & more)")
+                FeatureBullet(Icons.Filled.AutoAwesome, "Full-length transcription of entire uploads (Premium / Trial)")
+                FeatureBullet(Icons.Filled.MusicNote, "Download 44.1 kHz playback-only WAV, MIDI & engraved PDF/XML")
+                FeatureBullet(Icons.Filled.School, "Multi-genre Academy with interactive playable diagrams & sound")
                 FeatureBullet(Icons.Filled.CheckCircle, "After 7 days, unpaid accounts preview first 20s only (payment required to download)")
             }
 

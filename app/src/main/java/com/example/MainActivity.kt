@@ -25,8 +25,10 @@ import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -68,6 +70,8 @@ import com.example.ui.PendingExport
 import com.example.ui.components.AccessStatusPill
 import com.example.ui.components.EksMiniBadge
 import com.example.ui.components.EksStartupSplashPopup
+import com.example.ui.components.ShareTarget
+import com.example.ui.components.launchAppShare
 import com.example.ui.screens.AcademyScreen
 import com.example.ui.screens.AdminScreen
 import com.example.ui.screens.AuthHomeScreen
@@ -169,6 +173,7 @@ private fun EksAuthenticatedShell(
     val context = LocalContext.current
     val activeTab by viewModel.activeTab.collectAsStateWithLifecycle()
     val access by viewModel.accessStatus.collectAsStateWithLifecycle()
+    val settings by viewModel.appSettings.collectAsStateWithLifecycle()
     val langCode by viewModel.selectedLanguageCode.collectAsStateWithLifecycle()
     val toastMsg by viewModel.toastMessage.collectAsStateWithLifecycle()
 
@@ -240,10 +245,28 @@ private fun EksAuthenticatedShell(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         EksMiniBadge()
-                        AccessStatusPill(
-                            status = access,
-                            onClick = { viewModel.selectTab(MusicTab.PREMIUM) }
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    launchAppShare(context, settings, ShareTarget.ALL) { notice ->
+                                        viewModel.showToast(notice)
+                                    }
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Share,
+                                    contentDescription = "Share EKS Music APK",
+                                    tint = ChampagneGold
+                                )
+                            }
+                            AccessStatusPill(
+                                status = access,
+                                onClick = { viewModel.selectTab(MusicTab.PREMIUM) }
+                            )
+                        }
                     }
                 },
                 bottomBar = {

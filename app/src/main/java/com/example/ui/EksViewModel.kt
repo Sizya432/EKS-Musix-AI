@@ -2,6 +2,7 @@ package com.example.ui
 
 import android.content.Context
 import android.content.Intent
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.util.Log
 import androidx.core.content.FileProvider
@@ -24,11 +25,13 @@ import com.example.data.EksRepository
 import com.example.data.LocalizationManager
 import com.example.data.MusicTab
 import com.example.data.NoteEvent
+import com.example.data.PaymentMethodConfig
 import com.example.data.PaymentSubmission
 import com.example.data.QuizQuestion
 import com.example.data.TranscriptionRecord
 import com.example.data.UserProfile
 import com.example.data.computeAccessStatus
+import com.example.data.discountedPrice
 import com.example.data.parseSafeHttpUrl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -203,6 +206,10 @@ class EksViewModel(
     }
 
     fun selectTab(tab: MusicTab) {
+        if (tab == MusicTab.ADMIN && !isAdmin) {
+            showToast("Admin console is restricted to the app owner.")
+            return
+        }
         _activeTab.value = tab
     }
 
@@ -284,8 +291,8 @@ class EksViewModel(
         viewModelScope.launch {
             _aiState.value = AiTaskState.Loading("Reading media & preparing AI analysis…")
             try {
-                val bytes = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                val (bytes, durationSec) = withContext(Dispatchers.IO) {
+                    val readBytes = context.contentResolver.openInputStream(uri)?.use { stream ->
                         val maxRead = 14 * 1024 * 1024 + 1
                         val out = java.io.ByteArrayOutputStream()
                         val buf = ByteArray(16 * 1024)
@@ -299,13 +306,29 @@ class EksViewModel(
                         }
                         if (total <= 14 * 1024 * 1024) out.toByteArray() else null
                     }
+                    val probedDuration = try {
+                        val retriever = MediaMetadataRetriever()
+                        try {
+                            retriever.setDataSource(context, uri)
+                            val rawMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+                            rawMs?.takeIf { it > 0L }?.let { it / 1000.0 }
+                        } finally {
+                            retriever.release()
+                        }
+                    } catch (_: Exception) {
+                        null
+                    }
+                    readBytes to probedDuration
                 }
                 val access = accessStatus.value
                 val limitSec = if (access.hasFullAccess) null else access.previewLimitSeconds
                 val langName = LocalizationManager.languageByCode(_selectedLanguageCode.value).name
                 _aiState.value = AiTaskState.Loading(
-                    if (limitSec != null) "AI transcribing first ${limitSec}s (free preview mode)…"
-                    else "AI transcribing melody, chords & auto time signature…"
+                    if (limitSec != null) "Transcribing first ${limitSec}s preview (upgrade to Premium for full upload)…"
+                    else {
+                        val durLabel = durationSec?.let { " (${it.toInt()}s)" }.orEmpty()
+                        "Premium full-length transcription$durLabel in progress…"
+                    }
                 )
                 val record = aiRepository.transcribeMedia(
                     userId = currentUserId,
@@ -315,12 +338,17 @@ class EksViewModel(
                     mimeType = mimeType,
                     userNotes = userNotes,
                     languageName = langName,
-                    maxSecondsLimit = limitSec
+                    maxSecondsLimit = limitSec,
+                    mediaDurationSeconds = durationSec
                 )
                 stopPlayback()
                 _activeTranscription.value = record
                 _aiState.value = AiTaskState.Success(
-                    "Transcribed \"${record.title}\" (${record.timeSignature} • ${record.keySignature} • ${record.tempoBpm} BPM)"
+                    if (record.previewOnly) {
+                        "Preview ready (first ${limitSec}s): \"${record.title}\" • Upgrade to Premium for entire upload"
+                    } else {
+                        "Full transcription ready: \"${record.title}\" (${record.notes.size} notes • ${record.timeSignature} • ${record.keySignature})"
+                    }
                 )
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "AI transcription timed out", e)
@@ -579,19 +607,19 @@ class EksViewModel(
         }
     }
 
-    fun submitPayment(provider: String, phone: String, reference: String) {
+    fun submitPayment(method: PaymentMethodConfig, phone: String, reference: String) {
         viewModelScope.launch {
-            val isTelebirr = provider == "Telebirr"
-            val amount = if (isTelebirr) appSettings.value.telebirrPriceBirr else appSettings.value.priceTzs
-            val currency = if (isTelebirr) "Birr" else appSettings.value.currency
-            repository.submitPayment(provider, phone, reference, amount, currency)
-                .onSuccess { showToast("Payment reference submitted ($amount $currency)! Admin will verify shortly.") }
+            val amount = discountedPrice(method.price, userProfile.value)
+            val currency = method.currency.ifBlank { "TZS" }
+            repository.submitPayment(method.name, phone, reference, amount, currency)
+                .onSuccess { showToast("Payment reference submitted ($amount $currency via ${method.name})! Admin will verify shortly.") }
                 .onFailure { showToast(it.localizedMessage ?: "Submission failed.") }
         }
     }
 
-    // --- ADMIN OPERATIONS ---
+    // --- ADMIN OPERATIONS (OWNER ONLY) ---
     fun adminSaveSettings(updated: AppSettings) {
+        if (!isAdmin) return
         viewModelScope.launch {
             repository.saveAppSettings(updated)
                 .onSuccess { showToast("Subscription settings & payment terms updated live!") }
@@ -599,36 +627,84 @@ class EksViewModel(
         }
     }
 
+    fun adminAddPaymentMethod(method: PaymentMethodConfig) {
+        if (!isAdmin) return
+        val name = method.name.trim()
+        val number = method.number.trim()
+        if (name.length < 2 || number.length < 4) {
+            showToast("Enter a valid payment method name and phone/account number.")
+            return
+        }
+        val current = appSettings.value
+        val existing = current.resolvedPaymentMethods().toMutableList()
+        if (existing.size >= 15) {
+            showToast("Maximum 15 payment methods supported.")
+            return
+        }
+        val uniqueId = PaymentMethodConfig.slugify(name) + "_" + (System.currentTimeMillis() % 10000L)
+        existing.add(method.copy(id = uniqueId, name = name, number = number, enabled = true))
+        adminSaveSettings(current.copy(paymentMethods = existing.map { it.toMap() }))
+    }
+
+    fun adminRemovePaymentMethod(methodId: String) {
+        if (!isAdmin) return
+        val current = appSettings.value
+        val updatedList = current.resolvedPaymentMethods().filterNot { it.id == methodId }
+        if (updatedList.isEmpty()) {
+            showToast("Keep at least one active payment method.")
+            return
+        }
+        adminSaveSettings(current.copy(paymentMethods = updatedList.map { it.toMap() }))
+    }
+
     fun adminGenerateCode(
         prefix: String,
+        benefitType: String,
+        discountPercent: Long,
         grantLifetime: Boolean,
         grantDays: Long,
         offerSpanHours: Long,
         label: String
     ) {
+        if (!isAdmin) return
         viewModelScope.launch {
             repository.createBonusCode(
                 prefix = prefix,
+                benefitType = benefitType,
+                discountPercent = discountPercent,
                 grantLifetime = grantLifetime,
                 grantDays = grantDays,
                 offerSpanHours = offerSpanHours,
-                maxUses = if (grantLifetime) 5L else 500L,
+                maxUses = if (grantLifetime && benefitType == "free") 5L else 500L,
                 label = label
             ).onSuccess { code ->
                 _lastCreatedCode.value = code
                 showToast(
-                    if (grantLifetime) "Lifetime Premium Code created: $code"
-                    else "Bonus Code created: $code"
+                    when {
+                        benefitType == "discount" -> "Discount Code created (${discountPercent}% OFF): $code"
+                        grantLifetime -> "Lifetime Free Code created: $code"
+                        else -> "Free Bonus Code created (+${grantDays}d): $code"
+                    }
                 )
             }.onFailure { showToast(it.localizedMessage ?: "Failed to generate code.") }
         }
     }
 
-    fun adminToggleAutoBonus(enabled: Boolean, grantDays: Long, spanHours: Long, message: String) {
+    fun adminToggleAutoBonus(
+        enabled: Boolean,
+        benefitType: String,
+        discountPercent: Long,
+        grantDays: Long,
+        spanHours: Long,
+        message: String
+    ) {
+        if (!isAdmin) return
         viewModelScope.launch {
             repository.toggleAutoBonusCampaign(
                 currentSettings = appSettings.value,
                 enabled = enabled,
+                benefitType = benefitType,
+                discountPercent = discountPercent,
                 grantDays = grantDays,
                 offerSpanHours = spanHours,
                 message = message
@@ -638,6 +714,7 @@ class EksViewModel(
     }
 
     fun adminToggleCodeActive(code: String, active: Boolean) {
+        if (!isAdmin) return
         viewModelScope.launch {
             repository.setBonusCodeActive(code, active)
                 .onSuccess { showToast(if (active) "$code enabled" else "$code disabled") }
@@ -646,6 +723,7 @@ class EksViewModel(
     }
 
     fun adminReviewPayment(submission: PaymentSubmission, approve: Boolean) {
+        if (!isAdmin) return
         viewModelScope.launch {
             repository.reviewPaymentSubmission(submission, approve, appSettings.value.planDurationDays)
                 .onSuccess {

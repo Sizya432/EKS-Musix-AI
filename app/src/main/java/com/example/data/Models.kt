@@ -13,6 +13,70 @@ const val DEFAULT_AIRTEL_NUMBER = "+255666583748"
 const val DEFAULT_TELEBIRR_NUMBER = "+251906566137"
 const val DEFAULT_TRIAL_DAYS = 7L
 const val DEFAULT_EXPIRED_PREVIEW_SECONDS = 20L
+const val DEFAULT_SHARE_MESSAGE = "Check out EKS Music — AI full-length music transcription, 88-key piano roll with 44.1 kHz playback & WAV export, engraved sheet music, and an interactive music academy!"
+
+@Keep
+@IgnoreExtraProperties
+data class PaymentMethodConfig(
+    val id: String = "",
+    val name: String = "",
+    val number: String = "",
+    val price: Long = DEFAULT_PRICE_TZS,
+    val currency: String = "TZS",
+    val country: String = "",
+    val enabled: Boolean = true
+) {
+    fun toMap(): Map<String, Any> = mapOf(
+        "id" to id.ifBlank { slugify(name) },
+        "name" to name.trim().take(48),
+        "number" to number.trim().take(40),
+        "price" to price.coerceAtLeast(0L),
+        "currency" to currency.trim().ifBlank { "TZS" }.take(16),
+        "country" to country.trim().take(40),
+        "enabled" to enabled
+    )
+
+    companion object {
+        fun slugify(raw: String): String =
+            raw.trim().lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { "method" }.take(32)
+
+        fun fromMap(map: Map<*, *>): PaymentMethodConfig = PaymentMethodConfig(
+            id = (map["id"] as? String).orEmpty().ifBlank { slugify((map["name"] as? String).orEmpty()) },
+            name = (map["name"] as? String).orEmpty().trim(),
+            number = (map["number"] as? String).orEmpty().trim(),
+            price = ((map["price"] as? Number)?.toLong() ?: 0L).coerceAtLeast(0L),
+            currency = (map["currency"] as? String).orEmpty().trim().ifBlank { "TZS" },
+            country = (map["country"] as? String).orEmpty().trim(),
+            enabled = (map["enabled"] as? Boolean) ?: true
+        )
+    }
+}
+
+fun defaultPaymentMethods(
+    airtelNumber: String = DEFAULT_AIRTEL_NUMBER,
+    priceTzs: Long = DEFAULT_PRICE_TZS,
+    telebirrNumber: String = DEFAULT_TELEBIRR_NUMBER,
+    telebirrPriceBirr: Long = DEFAULT_TELEBIRR_PRICE_BIRR
+): List<PaymentMethodConfig> = listOf(
+    PaymentMethodConfig(
+        id = "airtel_money",
+        name = "Airtel Money",
+        number = airtelNumber,
+        price = priceTzs,
+        currency = "TZS",
+        country = "Tanzania",
+        enabled = true
+    ),
+    PaymentMethodConfig(
+        id = "telebirr",
+        name = "Telebirr",
+        number = telebirrNumber,
+        price = telebirrPriceBirr,
+        currency = "Birr",
+        country = "Ethiopia",
+        enabled = true
+    )
+)
 
 @Keep
 @IgnoreExtraProperties
@@ -28,11 +92,29 @@ data class UserProfile(
     val subscriptionExpiresAtMs: Long = 0L,
     val lifetimePremium: Boolean = false,
     val lastRedeemedCode: String = "",
+    val activeDiscountPercent: Long = 0L,
+    val activeDiscountCode: String = "",
+    val activeDiscountExpiresAtMs: Long = 0L,
     val completedLessonIds: List<String> = emptyList(),
     val quizScoreTotal: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
+
+fun activeDiscountPercent(profile: UserProfile?, nowMs: Long = System.currentTimeMillis()): Int {
+    if (profile == null) return 0
+    if (profile.activeDiscountPercent <= 0L) return 0
+    if (profile.activeDiscountExpiresAtMs in 1L..nowMs) return 0
+    return profile.activeDiscountPercent.toInt().coerceIn(0, 100)
+}
+
+fun discountedPrice(basePrice: Long, profile: UserProfile?, nowMs: Long = System.currentTimeMillis()): Long {
+    val pct = activeDiscountPercent(profile, nowMs)
+    if (pct <= 0) return basePrice.coerceAtLeast(0L)
+    if (pct >= 100) return 0L
+    val remaining = (basePrice * (100L - pct)) / 100L
+    return remaining.coerceAtLeast(0L)
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -43,16 +125,41 @@ data class AppSettings(
     val airtelNumber: String = DEFAULT_AIRTEL_NUMBER,
     val telebirrNumber: String = DEFAULT_TELEBIRR_NUMBER,
     val telebirrPriceBirr: Long = DEFAULT_TELEBIRR_PRICE_BIRR,
+    val paymentMethods: List<Map<String, Any>> = emptyList(),
     val paymentTerms: String = "Pay $DEFAULT_PRICE_TZS TZS via Airtel Money ($DEFAULT_AIRTEL_NUMBER) or $DEFAULT_TELEBIRR_PRICE_BIRR Birr via Telebirr ($DEFAULT_TELEBIRR_NUMBER). Submit your transaction reference below for activation. New members enjoy a 7-day full Premium free trial.",
     val trialDays: Long = DEFAULT_TRIAL_DAYS,
     val expiredPreviewSeconds: Long = DEFAULT_EXPIRED_PREVIEW_SECONDS,
     val autoBonusEnabled: Boolean = false,
     val autoBonusCode: String = "",
+    val autoBonusType: String = "free",
+    val autoBonusPercent: Long = 100L,
     val autoBonusGrantDays: Long = 7L,
     val autoBonusOfferEndsAtMs: Long = 0L,
     val autoBonusMessage: String = "",
+    val apkDownloadUrl: String = "",
+    val shareMessage: String = DEFAULT_SHARE_MESSAGE,
     @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+    fun resolvedPaymentMethods(): List<PaymentMethodConfig> {
+        val parsed = paymentMethods.mapNotNull { raw ->
+            val config = PaymentMethodConfig.fromMap(raw)
+            if (config.name.isBlank() || config.number.isBlank()) null else config
+        }
+        return if (parsed.isNotEmpty()) {
+            parsed
+        } else {
+            defaultPaymentMethods(
+                airtelNumber = airtelNumber.ifBlank { DEFAULT_AIRTEL_NUMBER },
+                priceTzs = if (priceTzs > 0L) priceTzs else DEFAULT_PRICE_TZS,
+                telebirrNumber = telebirrNumber.ifBlank { DEFAULT_TELEBIRR_NUMBER },
+                telebirrPriceBirr = if (telebirrPriceBirr > 0L) telebirrPriceBirr else DEFAULT_TELEBIRR_PRICE_BIRR
+            )
+        }
+    }
+
+    fun enabledPaymentMethods(): List<PaymentMethodConfig> =
+        resolvedPaymentMethods().filter { it.enabled }.ifEmpty { resolvedPaymentMethods() }
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -60,6 +167,8 @@ data class BonusCode(
     @DocumentId val id: String = "",
     val code: String = "",
     val active: Boolean = true,
+    val benefitType: String = "free",
+    val discountPercent: Long = 100L,
     val grantLifetime: Boolean = false,
     val grantDays: Long = 7L,
     val maxUses: Long = 100L,

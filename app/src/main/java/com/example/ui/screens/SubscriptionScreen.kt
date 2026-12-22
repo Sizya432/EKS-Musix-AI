@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,8 +11,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -19,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -41,9 +41,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.LocalizedStrings
+import com.example.data.activeDiscountPercent
+import com.example.data.discountedPrice
 import com.example.ui.EksViewModel
 import com.example.ui.components.AutoBonusOfferBanner
 import com.example.ui.theme.ChampagneGold
@@ -64,12 +67,19 @@ fun SubscriptionScreen(
     strings: LocalizedStrings
 ) {
     val settings by viewModel.appSettings.collectAsStateWithLifecycle()
+    val profile by viewModel.userProfile.collectAsStateWithLifecycle()
     val access by viewModel.accessStatus.collectAsStateWithLifecycle()
     val myPayments by viewModel.myPayments.collectAsStateWithLifecycle()
     val clipboard = LocalClipboardManager.current
 
+    val methods = remember(settings) { settings.enabledPaymentMethods() }
+    val discountPct = activeDiscountPercent(profile)
+
     var bonusCode by remember { mutableStateOf("") }
-    var provider by remember { mutableStateOf("Airtel Money") }
+    var selectedMethodId by remember(methods) {
+        mutableStateOf(methods.firstOrNull()?.id.orEmpty())
+    }
+    val selectedMethod = methods.firstOrNull { it.id == selectedMethodId } ?: methods.firstOrNull()
     var payerPhone by remember { mutableStateOf("") }
     var referenceCode by remember { mutableStateOf("") }
 
@@ -80,13 +90,41 @@ fun SubscriptionScreen(
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Active Auto-Bonus Banner
+        // Active Auto-Bonus / Discount Banner
         AutoBonusOfferBanner(
             settings = settings,
             onClaimCode = { viewModel.redeemBonusCode(it) }
         )
 
-        // Status Card
+        // Active user discount badge if redeemed
+        if (discountPct > 0) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(StudioTeal.copy(alpha = 0.16f))
+                    .border(1.dp, StudioTeal.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                    .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Filled.LocalOffer, contentDescription = null, tint = StudioTeal)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "ACTIVE DISCOUNT: $discountPct% OFF",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = StudioTeal
+                    )
+                    Text(
+                        "Applied automatically to all payment options below (Code: ${profile?.activeDiscountCode.orEmpty()}).",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = IvoryText
+                    )
+                }
+            }
+        }
+
+        // Status & Dynamic Price Summary Card
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -102,13 +140,16 @@ fun SubscriptionScreen(
                 Icon(Icons.Filled.Verified, contentDescription = null, tint = ChampagneGoldBright)
                 Text(access.badgeLabel, style = MaterialTheme.typography.labelMedium, color = ChampagneGoldBright)
             }
+            val headlinePrices = methods.take(3).joinToString("  •  ") { m ->
+                "${discountedPrice(m.price, profile)} ${m.currency}"
+            }
             Text(
-                text = "${settings.priceTzs} ${settings.currency}  •  ${settings.telebirrPriceBirr} Birr",
+                text = headlinePrices.ifBlank { "${settings.priceTzs} ${settings.currency}" },
                 style = MaterialTheme.typography.displayMedium,
                 color = IvoryText
             )
             Text(
-                text = "per ${settings.planDurationDays} Days (Airtel Money / Telebirr)",
+                text = "per ${settings.planDurationDays} Days • Full-Length Transcription & All Exports",
                 style = MaterialTheme.typography.labelMedium,
                 color = ChampagneGoldBright
             )
@@ -119,7 +160,7 @@ fun SubscriptionScreen(
             )
         }
 
-        // Bonus / Lifetime Code Redemption Card
+        // Bonus / Discount / Lifetime Code Redemption Card
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -134,7 +175,7 @@ fun SubscriptionScreen(
                 Text(strings.redeemBonusCode, style = MaterialTheme.typography.titleLarge, color = IvoryText)
             }
             Text(
-                text = "Have a promotional or Lifetime Premium bonus code? Enter it below to unlock immediately.",
+                text = "Have a free trial extension, percentage discount, or Lifetime Premium code? Apply it below.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = ParchmentMuted
             )
@@ -164,7 +205,7 @@ fun SubscriptionScreen(
             }
         }
 
-        // Payment Method Cards (Copyable Airtel Money + Telebirr)
+        // Dynamic Payment Method Cards managed live by Admin
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -176,42 +217,49 @@ fun SubscriptionScreen(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Filled.AccountBalanceWallet, contentDescription = null, tint = ChampagneGoldBright)
-                Text("Pay via Mobile Money", style = MaterialTheme.typography.titleLarge, color = IvoryText)
+                Text("Available Payment Methods", style = MaterialTheme.typography.titleLarge, color = IvoryText)
             }
 
-            PaymentNumberRow(
-                label = "Airtel Money (Tanzania) • ${settings.priceTzs} ${settings.currency}",
-                number = settings.airtelNumber,
-                accent = CrimsonAlert,
-                onCopy = {
-                    clipboard.setText(AnnotatedString(settings.airtelNumber))
-                    viewModel.showToast("Copied Airtel Money number: ${settings.airtelNumber}")
+            methods.forEachIndexed { idx, method ->
+                val accent = when (idx % 3) {
+                    0 -> CrimsonAlert
+                    1 -> StudioTeal
+                    else -> ChampagneGold
                 }
-            )
-            PaymentNumberRow(
-                label = "Telebirr (Ethiopia) • ${settings.telebirrPriceBirr} Birr",
-                number = settings.telebirrNumber,
-                accent = StudioTeal,
-                onCopy = {
-                    clipboard.setText(AnnotatedString(settings.telebirrNumber))
-                    viewModel.showToast("Copied Telebirr number: ${settings.telebirrNumber}")
-                }
-            )
+                val finalPrice = discountedPrice(method.price, profile)
+                PaymentNumberRow(
+                    label = "${method.name}${if (method.country.isNotBlank()) " (${method.country})" else ""}",
+                    number = method.number,
+                    basePriceText = "${method.price} ${method.currency}",
+                    finalPriceText = "$finalPrice ${method.currency}",
+                    discounted = discountPct > 0 && finalPrice < method.price,
+                    accent = accent,
+                    onCopy = {
+                        clipboard.setText(AnnotatedString(method.number))
+                        viewModel.showToast("Copied ${method.name} number: ${method.number}")
+                    }
+                )
+            }
 
             Text("Submit Payment Confirmation", style = MaterialTheme.typography.titleMedium, color = ChampagneGoldBright)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("Airtel Money", "Telebirr").forEach { method ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                methods.forEach { method ->
                     FilterChip(
-                        selected = provider == method,
-                        onClick = { provider = method },
-                        label = { Text(method) }
+                        selected = selectedMethod?.id == method.id,
+                        onClick = { selectedMethodId = method.id },
+                        label = { Text(method.name) }
                     )
                 }
             }
             OutlinedTextField(
                 value = payerPhone,
                 onValueChange = { payerPhone = it },
-                label = { Text("Your Phone Number") },
+                label = { Text("Your Phone / Account") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth().testTag("payer_phone_input")
             )
@@ -224,15 +272,19 @@ fun SubscriptionScreen(
             )
             Button(
                 onClick = {
-                    viewModel.submitPayment(provider, payerPhone, referenceCode)
+                    val chosen = selectedMethod ?: return@Button
+                    viewModel.submitPayment(chosen, payerPhone, referenceCode)
                     referenceCode = ""
                 },
-                enabled = payerPhone.trim().length >= 5 && referenceCode.trim().length >= 3,
+                enabled = selectedMethod != null && payerPhone.trim().length >= 5 && referenceCode.trim().length >= 3,
                 colors = ButtonDefaults.buttonColors(containerColor = ChampagneGold, contentColor = ObsidianVoid),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth().height(48.dp).testTag("submit_payment_button")
             ) {
-                Text(strings.subscribeNow)
+                val payLabel = selectedMethod?.let {
+                    "${strings.subscribeNow} (${discountedPrice(it.price, profile)} ${it.currency})"
+                } ?: strings.subscribeNow
+                Text(payLabel)
             }
         }
 
@@ -277,6 +329,9 @@ fun SubscriptionScreen(
 private fun PaymentNumberRow(
     label: String,
     number: String,
+    basePriceText: String,
+    finalPriceText: String,
+    discounted: Boolean,
     accent: Color,
     onCopy: () -> Unit
 ) {
@@ -290,8 +345,18 @@ private fun PaymentNumberRow(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column {
-            Text(label, style = MaterialTheme.typography.labelSmall, color = accent)
+        Column(modifier = Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(label, style = MaterialTheme.typography.labelSmall, color = accent)
+                if (discounted) {
+                    Text(
+                        basePriceText,
+                        style = MaterialTheme.typography.labelSmall.copy(textDecoration = TextDecoration.LineThrough),
+                        color = ParchmentMuted
+                    )
+                }
+                Text(finalPriceText, style = MaterialTheme.typography.labelMedium, color = ChampagneGoldBright)
+            }
             Text(number, style = MaterialTheme.typography.titleMedium, color = IvoryText)
         }
         IconButton(onClick = onCopy) {

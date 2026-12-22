@@ -7,7 +7,7 @@ object WavExporter {
     fun exportPianoRollWav(
         notes: List<NoteEvent>,
         tempoBpm: Int,
-        sampleRate: Int = 22050
+        sampleRate: Int = PianoSynthEngine.SAMPLE_RATE
     ): ByteArray {
         val pcm = PianoSynthEngine.synthesizeToPcm(notes, tempoBpm, sampleRate)
         val dataSize = pcm.size * 2

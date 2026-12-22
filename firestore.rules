@@ -51,6 +51,9 @@ service cloud.firestore {
         data.subscriptionExpiresAtMs is int && data.subscriptionExpiresAtMs >= 0 &&
         data.lifetimePremium is bool &&
         (!('lastRedeemedCode' in data) || (data.lastRedeemedCode is string && data.lastRedeemedCode.size() <= 64)) &&
+        (!('activeDiscountPercent' in data) || (data.activeDiscountPercent is int && data.activeDiscountPercent >= 0 && data.activeDiscountPercent <= 100)) &&
+        (!('activeDiscountCode' in data) || (data.activeDiscountCode is string && data.activeDiscountCode.size() <= 64)) &&
+        (!('activeDiscountExpiresAtMs' in data) || (data.activeDiscountExpiresAtMs is int && data.activeDiscountExpiresAtMs >= 0)) &&
         isBoundedStringList(data.completedLessonIds, 150) &&
         data.quizScoreTotal is int && data.quizScoreTotal >= 0 && data.quizScoreTotal <= 10000000 &&
         isValidTimestamp(data.createdAt) &&
@@ -61,6 +64,8 @@ service cloud.firestore {
       let code = incoming().lastRedeemedCode;
       let codeDoc = get(/databases/$(database)/documents/bonus_codes/$(code)).data;
       let redemptionPath = /databases/$(database)/documents/bonus_redemptions/$(userId + '_' + code);
+      let bType = ('benefitType' in codeDoc) ? codeDoc.benefitType : 'free';
+      let dPct = ('discountPercent' in codeDoc) ? codeDoc.discountPercent : 100;
       return ('lastRedeemedCode' in incoming()) &&
         isValidId(code) &&
         codeDoc.active == true &&
@@ -68,14 +73,22 @@ service cloud.firestore {
         !exists(redemptionPath) &&
         existsAfter(redemptionPath) &&
         (
-          (codeDoc.grantLifetime == true && incoming().lifetimePremium == true && incoming().subscriptionTier == 'lifetime') ||
-          (codeDoc.grantLifetime == false &&
-            incoming().lifetimePremium == existing().lifetimePremium &&
-            incoming().subscriptionTier == (existing().lifetimePremium ? 'lifetime' : 'premium') &&
-            incoming().subscriptionExpiresAtMs <= request.time.toMillis() + (codeDoc.grantDays * 86400000) + 120000 +
-              (existing().subscriptionExpiresAtMs > request.time.toMillis() ? existing().subscriptionExpiresAtMs - request.time.toMillis() : 0))
-        ) &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['lastRedeemedCode', 'lifetimePremium', 'subscriptionTier', 'subscriptionExpiresAtMs', 'updatedAt']);
+          (bType == 'discount' &&
+            incoming().activeDiscountPercent == dPct &&
+            incoming().activeDiscountCode == code &&
+            incoming().activeDiscountExpiresAtMs <= request.time.toMillis() + (codeDoc.grantDays * 86400000) + 120000 &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['lastRedeemedCode', 'activeDiscountPercent', 'activeDiscountCode', 'activeDiscountExpiresAtMs', 'updatedAt'])) ||
+          (bType == 'free' &&
+            (
+              (codeDoc.grantLifetime == true && incoming().lifetimePremium == true && incoming().subscriptionTier == 'lifetime') ||
+              (codeDoc.grantLifetime == false &&
+                incoming().lifetimePremium == existing().lifetimePremium &&
+                incoming().subscriptionTier == (existing().lifetimePremium ? 'lifetime' : 'premium') &&
+                incoming().subscriptionExpiresAtMs <= request.time.toMillis() + (codeDoc.grantDays * 86400000) + 120000 +
+                  (existing().subscriptionExpiresAtMs > request.time.toMillis() ? existing().subscriptionExpiresAtMs - request.time.toMillis() : 0))
+            ) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['lastRedeemedCode', 'lifetimePremium', 'subscriptionTier', 'subscriptionExpiresAtMs', 'updatedAt']))
+        );
     }
 
     function isValidAppSettings(data) {
@@ -85,14 +98,19 @@ service cloud.firestore {
         data.airtelNumber is string && data.airtelNumber.size() >= 3 && data.airtelNumber.size() <= 32 &&
         data.telebirrNumber is string && data.telebirrNumber.size() >= 3 && data.telebirrNumber.size() <= 32 &&
         (!('telebirrPriceBirr' in data) || (data.telebirrPriceBirr is int && data.telebirrPriceBirr >= 0 && data.telebirrPriceBirr <= 100000000)) &&
+        (!('paymentMethods' in data) || (data.paymentMethods is list && data.paymentMethods.size() <= 15)) &&
         data.paymentTerms is string && data.paymentTerms.size() <= 2000 &&
         data.trialDays is int && data.trialDays >= 0 && data.trialDays <= 90 &&
         data.expiredPreviewSeconds is int && data.expiredPreviewSeconds >= 5 && data.expiredPreviewSeconds <= 120 &&
         data.autoBonusEnabled is bool &&
         data.autoBonusCode is string && data.autoBonusCode.size() <= 64 &&
+        (!('autoBonusType' in data) || (data.autoBonusType in ['free', 'discount'])) &&
+        (!('autoBonusPercent' in data) || (data.autoBonusPercent is int && data.autoBonusPercent >= 1 && data.autoBonusPercent <= 100)) &&
         data.autoBonusGrantDays is int && data.autoBonusGrantDays >= 0 && data.autoBonusGrantDays <= 3650 &&
         data.autoBonusOfferEndsAtMs is int && data.autoBonusOfferEndsAtMs >= 0 &&
         data.autoBonusMessage is string && data.autoBonusMessage.size() <= 500 &&
+        (!('apkDownloadUrl' in data) || (data.apkDownloadUrl is string && data.apkDownloadUrl.size() <= 500 && (data.apkDownloadUrl == '' || data.apkDownloadUrl.matches('^https?://.+')))) &&
+        (!('shareMessage' in data) || (data.shareMessage is string && data.shareMessage.size() <= 600)) &&
         isValidTimestamp(data.updatedAt);
     }
 
@@ -100,6 +118,8 @@ service cloud.firestore {
       return data.code is string && data.code.size() >= 3 && data.code.size() <= 64 &&
         data.code.matches('^[A-Z0-9_\\-]+$') &&
         data.active is bool &&
+        (!('benefitType' in data) || (data.benefitType in ['free', 'discount'])) &&
+        (!('discountPercent' in data) || (data.discountPercent is int && data.discountPercent >= 1 && data.discountPercent <= 100)) &&
         data.grantLifetime is bool &&
         data.grantDays is int && data.grantDays >= 0 && data.grantDays <= 3650 &&
         data.maxUses is int && data.maxUses >= 1 && data.maxUses <= 1000000 &&
@@ -122,7 +142,7 @@ service cloud.firestore {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
         data.userEmail is string && data.userEmail.size() <= 200 &&
         data.userName is string && data.userName.size() <= 120 &&
-        data.provider in ['Airtel Money', 'Telebirr'] &&
+        data.provider is string && data.provider.size() >= 2 && data.provider.size() <= 48 &&
         data.payerPhone is string && data.payerPhone.size() >= 5 && data.payerPhone.size() <= 32 &&
         data.referenceCode is string && data.referenceCode.size() >= 3 && data.referenceCode.size() <= 80 &&
         data.amountTzs is int && data.amountTzs >= 0 && data.amountTzs <= 100000000 &&
@@ -166,12 +186,13 @@ service cloud.firestore {
         request.auth.uid == userId &&
         incoming().userId == request.auth.uid &&
         incoming().keys().hasAll(['userId', 'displayName', 'email', 'preferredLanguageCode', 'subscriptionTier', 'trialStartedAtMs', 'trialEndsAtMs', 'subscriptionExpiresAtMs', 'lifetimePremium', 'completedLessonIds', 'quizScoreTotal', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['userId', 'displayName', 'email', 'preferredLanguageCode', 'subscriptionTier', 'trialStartedAtMs', 'trialEndsAtMs', 'subscriptionExpiresAtMs', 'lifetimePremium', 'lastRedeemedCode', 'completedLessonIds', 'quizScoreTotal', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'displayName', 'email', 'preferredLanguageCode', 'subscriptionTier', 'trialStartedAtMs', 'trialEndsAtMs', 'subscriptionExpiresAtMs', 'lifetimePremium', 'lastRedeemedCode', 'activeDiscountPercent', 'activeDiscountCode', 'activeDiscountExpiresAtMs', 'completedLessonIds', 'quizScoreTotal', 'createdAt', 'updatedAt']) &&
         isValidUserProfile(incoming()) &&
         (isAdmin() || (
           incoming().subscriptionTier == 'trial' &&
           incoming().lifetimePremium == false &&
           incoming().subscriptionExpiresAtMs == 0 &&
+          (!('activeDiscountPercent' in incoming()) || incoming().activeDiscountPercent == 0) &&
           incoming().trialEndsAtMs <= request.time.toMillis() + (7 * 86400000) + 120000
         ));
 
@@ -215,7 +236,7 @@ service cloud.firestore {
       allow list: if isAdmin();
       allow create: if isSignedIn() && isValidId(docId) && isAdmin() &&
         incoming().keys().hasAll(['priceTzs', 'currency', 'planDurationDays', 'airtelNumber', 'telebirrNumber', 'paymentTerms', 'trialDays', 'expiredPreviewSeconds', 'autoBonusEnabled', 'autoBonusCode', 'autoBonusGrantDays', 'autoBonusOfferEndsAtMs', 'autoBonusMessage', 'updatedAt']) &&
-        incoming().keys().hasOnly(['priceTzs', 'currency', 'planDurationDays', 'airtelNumber', 'telebirrNumber', 'telebirrPriceBirr', 'paymentTerms', 'trialDays', 'expiredPreviewSeconds', 'autoBonusEnabled', 'autoBonusCode', 'autoBonusGrantDays', 'autoBonusOfferEndsAtMs', 'autoBonusMessage', 'updatedAt']) &&
+        incoming().keys().hasOnly(['priceTzs', 'currency', 'planDurationDays', 'airtelNumber', 'telebirrNumber', 'telebirrPriceBirr', 'paymentMethods', 'paymentTerms', 'trialDays', 'expiredPreviewSeconds', 'autoBonusEnabled', 'autoBonusCode', 'autoBonusType', 'autoBonusPercent', 'autoBonusGrantDays', 'autoBonusOfferEndsAtMs', 'autoBonusMessage', 'apkDownloadUrl', 'shareMessage', 'updatedAt']) &&
         isValidAppSettings(incoming());
       allow update: if isSignedIn() && isValidId(docId) && isValidAppSettings(incoming()) && isAdmin();
       allow delete: if false;
@@ -227,7 +248,7 @@ service cloud.firestore {
       allow list: if isAdmin();
       allow create: if isSignedIn() && isValidId(codeId) && isAdmin() &&
         incoming().keys().hasAll(['code', 'active', 'grantLifetime', 'grantDays', 'maxUses', 'label', 'expiresAtMs', 'autoGenerated', 'createdBy', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['code', 'active', 'grantLifetime', 'grantDays', 'maxUses', 'label', 'expiresAtMs', 'autoGenerated', 'createdBy', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['code', 'active', 'benefitType', 'discountPercent', 'grantLifetime', 'grantDays', 'maxUses', 'label', 'expiresAtMs', 'autoGenerated', 'createdBy', 'createdAt', 'updatedAt']) &&
         incoming().code == codeId &&
         isValidBonusCode(incoming());
       allow update: if isSignedIn() && isValidId(codeId) && isValidBonusCode(incoming()) && isAdmin() &&

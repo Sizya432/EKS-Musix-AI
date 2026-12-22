@@ -344,12 +344,19 @@ private fun LessonDetailView(
     var tutorQuestion by remember { mutableStateOf("") }
     var quizMode by remember { mutableStateOf(false) }
 
-    LaunchedEffect(tutorialActive) {
-        if (tutorialActive) {
-            while (tutorialActive) {
-                delay(2800L)
-                activeStepIndex = (activeStepIndex + 1) % lesson.videoSteps.size
-            }
+    val totalDemoBeats = remember(lesson.demoNotes) {
+        lesson.demoNotes.maxOfOrNull { it.startBeat + it.durationBeats }?.coerceAtLeast(1.0) ?: 1.0
+    }
+
+    LaunchedEffect(isPlaying, playheadBeat) {
+        if (isPlaying) {
+            tutorialActive = true
+            val ratio = (playheadBeat / totalDemoBeats).coerceIn(0.0, 0.999)
+            val syncedStep = (ratio * lesson.videoSteps.size).toInt()
+                .coerceIn(0, (lesson.videoSteps.size - 1).coerceAtLeast(0))
+            activeStepIndex = syncedStep
+        } else if (tutorialActive) {
+            tutorialActive = false
         }
     }
 
@@ -405,16 +412,15 @@ private fun LessonDetailView(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = {
-                        tutorialActive = !tutorialActive
                         viewModel.togglePlayback(lesson.demoNotes, lesson.tempoBpm)
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = ChampagneGold, contentColor = ObsidianVoid),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.height(48.dp).testTag("play_lesson_tutorial_button")
                 ) {
-                    Icon(if (tutorialActive || isPlaying) Icons.Filled.Stop else Icons.Filled.PlayArrow, contentDescription = null)
+                    Icon(if (isPlaying) Icons.Filled.Stop else Icons.Filled.PlayArrow, contentDescription = null)
                     Spacer(Modifier.width(6.dp))
-                    Text(if (tutorialActive || isPlaying) strings.stop else "Play Tutorial + Audio")
+                    Text(if (isPlaying) strings.stop else "Play Tutorial + Audio")
                 }
                 OutlinedButton(
                     onClick = { activeStepIndex = (activeStepIndex + 1) % lesson.videoSteps.size },
@@ -442,8 +448,13 @@ private fun LessonDetailView(
             Text(lesson.practicalExercise, style = MaterialTheme.typography.bodyMedium, color = ParchmentMuted)
         }
 
-        // Interactive Illustration Diagram
-        AcademyIllustration(type = lesson.diagramType, highlightKey = lesson.keySignature)
+        // Interactive Playable Illustration Diagram
+        AcademyIllustration(
+            type = lesson.diagramType,
+            highlightKey = lesson.keySignature,
+            demoNotes = lesson.demoNotes,
+            tempoBpm = lesson.tempoBpm
+        )
 
         // Engraved Live Lesson Sheet Music
         SheetMusicPreviewCard(

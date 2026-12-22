@@ -21,8 +21,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 private const val TAG = "AiMusicRepo"
-private const val PRIMARY_TIMEOUT_MS = 25_000L
-private const val FALLBACK_TIMEOUT_MS = 35_000L
+private const val PRIMARY_TIMEOUT_MS = 45_000L
+private const val FALLBACK_TIMEOUT_MS = 65_000L
 private const val MAX_INLINE_BYTES = 14 * 1024 * 1024 // keep safely under 20MB inline limit
 
 private val TRANSIENT_HTTP_REGEX = Regex("\\b(?:429|503|504)\\b")
@@ -62,7 +62,7 @@ class AiMusicRepository {
                         "hand" to Schema.enumeration(listOf("RH", "LH"), description = "Treble right hand RH or bass left hand LH")
                     )
                 ),
-                description = "Polyphonic piano-roll notes (24 to 72 musical notes representing melody + bass/chords)"
+                description = "Polyphonic piano-roll notes covering the requested duration (up to 420 notes for full-length Premium songs: melody + chords + bass across all sections)"
             )
         )
     )
@@ -85,7 +85,7 @@ class AiMusicRepository {
     private fun transcriptionConfig(level: ThinkingLevel) = generationConfig {
         responseMimeType = "application/json"
         responseSchema = transcriptionSchema
-        maxOutputTokens = 8192
+        maxOutputTokens = 16384
         thinkingConfig = thinkingConfig { thinkingLevel = level }
     }
 
@@ -180,12 +180,19 @@ class AiMusicRepository {
         mimeType: String?,
         userNotes: String,
         languageName: String,
-        maxSecondsLimit: Int?
+        maxSecondsLimit: Int?,
+        mediaDurationSeconds: Double? = null
     ): TranscriptionRecord {
         val durationInstruction = if (maxSecondsLimit != null) {
-            "IMPORTANT: This user is on the expired preview tier. Transcribe ONLY the first $maxSecondsLimit seconds and cap durationSeconds to <= $maxSecondsLimit.0."
+            "IMPORTANT: This user is on the expired preview tier. Transcribe ONLY the first $maxSecondsLimit seconds and cap durationSeconds to <= $maxSecondsLimit.0. Return 24 to 56 accurate notes strictly within that window."
         } else {
-            "Transcribe a rich, expressive musical arrangement of 24 to 64 polyphonic notes covering treble melody (RH) and bass/chords (LH)."
+            val durHint = if (mediaDurationSeconds != null && mediaDurationSeconds > 2.0) {
+                val secs = String.format(java.util.Locale.US, "%.1f", mediaDurationSeconds)
+                "The uploaded media is approximately $secs seconds long. Transcribe the ENTIRE recording from 0.0s all the way to ${secs}s without cutting it short — cover intro, verse, chorus, bridge, and outro with accurate timing and set durationSeconds close to $secs."
+            } else {
+                "Transcribe the ENTIRE piece from start to finish (all sections — intro, verse, chorus, bridge, and ending) without truncating early."
+            }
+            "PREMIUM FULL-LENGTH TRANSCRIPTION: $durHint Produce up to 360 expressive polyphonic notes (RH melody + LH chords/bass) spanning the complete song timeline accurately."
         }
 
         val supportedInlineMime = mimeType?.lowercase()?.takeIf {
@@ -205,9 +212,9 @@ class AiMusicRepository {
             appendLine("Generate musically coherent, consonant, playable RH (pitchMidi 58-84) and LH (pitchMidi 36-57) notes matching the keySignature and chords.")
             appendLine(durationInstruction)
             if (canAttachInline) {
-                appendLine("Listen closely to the attached media and transcribe its actual melody, rhythm, tempo, key, and harmony.")
+                appendLine("Listen closely to the attached media from beginning to end and transcribe its actual melody, rhythm, tempo, key, and harmony.")
             } else {
-                appendLine("Because raw audio bytes were not attached (remote social URL or large/unsupported container), produce a realistic, stylistically authentic transcription sketch inferred from the title/link/description and note that in practiceTips.")
+                appendLine("Because raw audio bytes were not attached (remote social URL or large/unsupported container), produce a realistic, stylistically authentic full-structure transcription inferred from the title/link/description and note that in practiceTips.")
             }
         }
 
@@ -238,10 +245,10 @@ class AiMusicRepository {
             val n = rawNotes.getJSONObject(i)
             val startBeat = n.optDouble("startBeat", 0.0).coerceAtLeast(0.0)
             if (maxBeatLimit != null && startBeat > maxBeatLimit) continue
-            val durationBeats = n.optDouble("durationBeats", 0.5).coerceIn(0.25, 4.0)
+            val durationBeats = n.optDouble("durationBeats", 0.5).coerceIn(0.25, 8.0)
             parsedNotes.add(
                 NoteEvent(
-                    pitchMidi = n.optInt("pitchMidi", 60).coerceIn(28, 96),
+                    pitchMidi = n.optInt("pitchMidi", 60).coerceIn(24, 100),
                     startBeat = startBeat,
                     durationBeats = durationBeats,
                     velocity = n.optInt("velocity", 92).coerceIn(40, 127),
@@ -249,16 +256,25 @@ class AiMusicRepository {
                 ).toMap()
             )
         }
-        val sortedNotes = parsedNotes.sortedBy { (it["startBeat"] as? Number)?.toDouble() ?: 0.0 }
+        val sortedNotes = parsedNotes
+            .sortedBy { (it["startBeat"] as? Number)?.toDouble() ?: 0.0 }
+            .take(450)
 
-        val instruments = obj.optJSONArray("instruments").toStringList(12)
+        val instruments = obj.optJSONArray("instruments").toStringList(16)
             .ifEmpty { listOf("Grand Piano") }
-        val chords = obj.optJSONArray("chords").toStringList(32)
+        val chords = obj.optJSONArray("chords").toStringList(56)
             .ifEmpty { listOf("C", "G", "Am", "F") }
-        val tips = obj.optJSONArray("practiceTips").toStringList(10)
+        val tips = obj.optJSONArray("practiceTips").toStringList(12)
             .ifEmpty { listOf("Practice hands separately at 70% tempo before combining.") }
 
-        val rawDur = obj.optDouble("durationSeconds", 16.0).coerceIn(4.0, 600.0)
+        val inferredFromNotes = sortedNotes.maxOfOrNull {
+            val sb = (it["startBeat"] as? Number)?.toDouble() ?: 0.0
+            val db = (it["durationBeats"] as? Number)?.toDouble() ?: 0.5
+            ((sb + db) * 60.0) / bpm
+        } ?: 16.0
+        val rawDur = obj.optDouble("durationSeconds", inferredFromNotes)
+            .let { d -> maxOf(d, inferredFromNotes, mediaDurationSeconds ?: 0.0) }
+            .coerceIn(4.0, 3600.0)
         val finalDur = if (maxSecondsLimit != null) minOf(rawDur, maxSecondsLimit.toDouble()) else rawDur
 
         return TranscriptionRecord(

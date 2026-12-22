@@ -144,15 +144,21 @@ fun AutoBonusOfferBanner(
             modifier = Modifier.size(28.dp)
         )
         Column(modifier = Modifier.weight(1f)) {
+            val isDiscount = settings.autoBonusType == "discount"
+            val offerTag = if (isDiscount) "${settings.autoBonusPercent}% OFF DISCOUNT" else "FREE +${settings.autoBonusGrantDays}d BONUS"
             Text(
-                text = "LIVE BONUS OFFER • ${if (remHours > 0) "${remHours}h left" else "Active"}",
+                text = "$offerTag • ${if (remHours > 0) "${remHours}h left" else "Active"}",
                 style = MaterialTheme.typography.labelMedium,
                 color = ChampagneGoldBright,
                 fontSize = 10.sp
             )
             Text(
                 text = settings.autoBonusMessage.ifBlank {
-                    "Claim ${settings.autoBonusCode} for +${settings.autoBonusGrantDays} days Premium!"
+                    if (isDiscount) {
+                        "Claim ${settings.autoBonusCode} for ${settings.autoBonusPercent}% OFF Premium!"
+                    } else {
+                        "Claim ${settings.autoBonusCode} for +${settings.autoBonusGrantDays} days FREE Premium!"
+                    }
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = IvoryText

@@ -232,7 +232,11 @@ fun StudioScreen(
                     ) {
                         Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("${strings.uploadMedia} (Any Format)", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            if (access.hasFullAccess) "${strings.uploadMedia} • Full Length (Premium)"
+                            else "${strings.uploadMedia} • First ${access.previewLimitSeconds}s Preview",
+                            style = MaterialTheme.typography.labelLarge
+                        )
                     }
 
                     // Social media link input + AI analyze button
@@ -391,7 +395,7 @@ fun StudioScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         ExportActionTile(
                             title = strings.downloadAudioOnly,
-                            subtitle = "Piano roll playback sound only (16-bit PCM WAV)",
+                            subtitle = "Piano roll playback sound only (44.1 kHz 16-bit WAV)",
                             icon = Icons.Filled.GraphicEq,
                             locked = locked,
                             accent = ChampagneGold,
