@@ -497,11 +497,23 @@ class EksViewModel(
     }
 
     fun transcribeSocialLink(rawUrl: String, userNotes: String) {
-        val safeUrl = parseSafeHttpUrl(rawUrl)
+        val urlRegex = Regex("""https?://[^\s<>"']+""", RegexOption.IGNORE_CASE)
+        val matchedUrl = urlRegex.find(rawUrl)?.value?.trimEnd('.', ',', ')', ']', ';')
+        val candidateUrl = matchedUrl ?: rawUrl.trim()
+        val safeUrl = parseSafeHttpUrl(candidateUrl)
         if (safeUrl == null) {
             _aiState.value = AiTaskState.Error("Enter a valid http(s) link from YouTube, TikTok, Instagram, SoundCloud, etc.")
             return
         }
+        val extraCaption = if (matchedUrl != null) {
+            rawUrl.replace(matchedUrl, " ").replace(Regex("\\s+"), " ").trim()
+        } else {
+            ""
+        }
+        val combinedNotes = listOf(userNotes.trim(), extraCaption)
+            .filter { it.isNotBlank() }
+            .joinToString(" • ")
+
         viewModelScope.launch {
             val access = accessStatus.value
             val limitSec = if (access.hasFullAccess) null else access.previewLimitSeconds
@@ -514,7 +526,7 @@ class EksViewModel(
                     sourceType = "social",
                     mediaBytes = null,
                     mimeType = null,
-                    userNotes = userNotes,
+                    userNotes = combinedNotes,
                     languageName = langName,
                     maxSecondsLimit = limitSec
                 )

@@ -5,6 +5,7 @@ import com.example.audio.DeviceMediaSaver
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.Content
 import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.ResponseStoppedException
@@ -28,10 +29,11 @@ import java.io.IOException
 private const val TAG = "AiMusicRepo"
 private const val PRIMARY_TIMEOUT_MS = 45_000L
 private const val FALLBACK_TIMEOUT_MS = 45_000L
+private const val UNARY_RETRY_TIMEOUT_MS = 45_000L
 const val MAX_INLINE_AUDIO_BYTES = 8 * 1024 * 1024 // ~10.6 MB base64, safely under 20 MB HTTP ceiling
 
 private val TRANSIENT_HTTP_REGEX = Regex("\\b(?:429|503|504)\\b")
-private val NON_TRANSIENT_HTTP_REGEX = Regex("\\b(?:400|401|403)\\b")
+private val AUTH_OR_APPCHECK_HTTP_REGEX = Regex("\\b(?:401|403)\\b")
 private val TRANSIENT_PHRASES = listOf(
     "unavailable", "overloaded", "high demand", "resource exhausted",
     "resource_exhausted", "quota", "rate limit", "too many requests", "deadline exceeded"
@@ -46,28 +48,29 @@ data class QuizQuestion(
 
 class AiMusicRepository {
 
+    // Kept flat and free of Schema.enumeration so structured JSON works reliably across Gemini models
     private val transcriptionSchema = Schema.obj(
         properties = mapOf(
             "title" to Schema.string(description = "Song or transcription title"),
             "keySignature" to Schema.string(description = "Detected musical key e.g. C Major, A Minor, F# Minor, Eb Major"),
-            "timeSignature" to Schema.string(description = "Detected time signature from strong/weak accents, pulse, and harmonic rhythm. Must be one of: 2/4, 3/4, 4/4, 5/4, 6/4, 2/2, 3/8, 5/8, 6/8, 7/8, 9/8, 12/8"),
+            "timeSignature" to Schema.string(description = "Detected time signature. One of: 2/4, 3/4, 4/4, 5/4, 6/4, 2/2, 3/8, 5/8, 6/8, 7/8, 9/8, 12/8"),
             "tempoBpm" to Schema.integer(description = "Quarter-note tempo in BPM between 45 and 220"),
             "genre" to Schema.string(description = "Musical genre"),
             "durationSeconds" to Schema.double(description = "Transcribed duration in seconds"),
             "instruments" to Schema.array(items = Schema.string(), description = "Detected instruments"),
-            "chords" to Schema.array(items = Schema.string(), description = "Chord symbol for EACH measure in exact order (one chord per measure matching the detected timeSignature barlines)"),
-            "practiceTips" to Schema.array(items = Schema.string(), description = "Concrete musical practice & performance tips including how to count the detected time signature"),
+            "chords" to Schema.array(items = Schema.string(), description = "Chord symbol for EACH measure in exact order matching the detected timeSignature"),
+            "practiceTips" to Schema.array(items = Schema.string(), description = "Practice tips including how to count the detected time signature"),
             "notes" to Schema.array(
                 items = Schema.obj(
                     properties = mapOf(
                         "pitchMidi" to Schema.integer(description = "MIDI pitch 28 to 96"),
-                        "startBeat" to Schema.double(description = "Quarter-note beat offset starting at 0.0, strictly aligned to measure boundaries of the detected timeSignature (e.g., 3/4 bars at 0,3,6; 6/8 bars at 0,3,6; 4/4 bars at 0,4,8; 5/4 bars at 0,5,10; 12/8 bars at 0,6,12)"),
-                        "durationBeats" to Schema.double(description = "Note length in quarter-note beats (0.25 to 4.0; eighth=0.5, dotted-quarter=1.5, half=2.0, dotted-half=3.0)"),
+                        "startBeat" to Schema.double(description = "Quarter-note beat offset starting at 0.0 aligned to measure boundaries"),
+                        "durationBeats" to Schema.double(description = "Note length in quarter-note beats (0.25 to 4.0)"),
                         "velocity" to Schema.integer(description = "Velocity 50 to 120"),
-                        "hand" to Schema.enumeration(listOf("RH", "LH"), description = "Treble right hand RH or bass left hand LH")
+                        "hand" to Schema.string(description = "Must be RH (treble right hand) or LH (bass left hand)")
                     )
                 ),
-                description = "Polyphonic Grand Staff piano-roll notes covering the requested duration (up to 200 concise notes across intro, verse, chorus, bridge, and outro: RH melody + LH chords/bass aligned to every measure)"
+                description = "Up to 180 concise polyphonic Grand Staff notes covering intro, verse, chorus, bridge, and outro"
             )
         )
     )
@@ -90,6 +93,12 @@ class AiMusicRepository {
     private fun transcriptionConfig(level: ThinkingLevel) = generationConfig {
         responseMimeType = "application/json"
         responseSchema = transcriptionSchema
+        maxOutputTokens = 8192
+        thinkingConfig = thinkingConfig { thinkingLevel = level }
+    }
+
+    private fun plainJsonTranscriptionConfig(level: ThinkingLevel) = generationConfig {
+        responseMimeType = "application/json"
         maxOutputTokens = 8192
         thinkingConfig = thinkingConfig { thinkingLevel = level }
     }
@@ -117,6 +126,13 @@ class AiMusicRepository {
         Firebase.ai.generativeModel(
             modelName = "gemini-3.5-flash-lite",
             generationConfig = transcriptionConfig(ThinkingLevel.MINIMAL)
+        )
+    }
+
+    private val fallbackPlainJsonModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            generationConfig = plainJsonTranscriptionConfig(ThinkingLevel.MINIMAL)
         )
     }
 
@@ -148,22 +164,60 @@ class AiMusicRepository {
         )
     }
 
+    private fun fullErrorText(e: Throwable): String {
+        val sb = StringBuilder()
+        var cur: Throwable? = e
+        var depth = 0
+        while (cur != null && depth < 5) {
+            if (sb.isNotEmpty()) sb.append(" | ")
+            sb.append(cur.javaClass.simpleName)
+            val m = cur.message?.trim()
+            if (!m.isNullOrEmpty()) sb.append(": ").append(m)
+            cur = cur.cause
+            depth++
+        }
+        return sb.toString()
+    }
+
+    private fun isAuthOrAppCheckError(e: Throwable): Boolean {
+        val text = fullErrorText(e).lowercase()
+        return "app check" in text ||
+            "attestation" in text ||
+            "api key not valid" in text ||
+            AUTH_OR_APPCHECK_HTTP_REGEX.containsMatchIn(text)
+    }
+
     private fun isTransientFailure(e: Exception): Boolean {
+        if (isAuthOrAppCheckError(e)) return false
         if (e is RequestTimeoutException || e is QuotaExceededException) return true
         if (e is ServerException) {
-            val msg = e.message.orEmpty().lowercase()
-            if ("app check" in msg || NON_TRANSIENT_HTTP_REGEX.containsMatchIn(msg)) return false
+            val msg = fullErrorText(e).lowercase()
+            if (Regex("\\b400\\b").containsMatchIn(msg)) return false
             return TRANSIENT_HTTP_REGEX.containsMatchIn(msg) || TRANSIENT_PHRASES.any { it in msg }
         }
         if (e is UnknownException) {
-            val cause = e.cause
-            val combined = "${e.message.orEmpty()} ${cause?.message.orEmpty()}".lowercase()
-            if ("app check" in combined || NON_TRANSIENT_HTTP_REGEX.containsMatchIn(combined)) return false
-            return cause is IOException ||
-                TRANSIENT_PHRASES.any { it in combined } ||
-                "timeout" in combined || "eof" in combined || "reset" in combined || "connection" in combined
+            val msg = fullErrorText(e).lowercase()
+            if (Regex("\\b400\\b").containsMatchIn(msg)) return false
+            return true
         }
         return false
+    }
+
+    private fun shouldTryUnaryOrPlainJson(e: Throwable): Boolean {
+        if (isAuthOrAppCheckError(e) || e is CancellationException) return false
+        val msg = fullErrorText(e).lowercase()
+        if (Regex("\\b400\\b").containsMatchIn(msg) && "schema" !in msg && "mime" !in msg && "thinking" !in msg) {
+            return false
+        }
+        return e is UnknownException ||
+            e is ResponseStoppedException ||
+            e is JSONException ||
+            e is IOException ||
+            "serialization" in msg ||
+            "unexpected" in msg ||
+            "eof" in msg ||
+            "schema" in msg ||
+            "empty" in msg
     }
 
     private suspend fun <T> runWithFallback(
@@ -180,9 +234,76 @@ class AiMusicRepository {
             throw e
         } catch (e: Exception) {
             if (!isTransientFailure(e)) throw e
-            Log.w(TAG, "Primary model hit transient failure; failing over to flash-lite", e)
+            Log.w(TAG, "Primary model failed (${fullErrorText(e)}); failing over to flash-lite", e)
         }
         return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
+    }
+
+    private suspend fun generateJsonResilient(
+        inputContent: Content,
+        plainJsonContent: Content
+    ): String {
+        // Tier 1 & 2: streaming structured JSON (gemini-4-hydrogen -> gemini-3.5-flash-lite)
+        val firstFailure: Exception? = try {
+            val streamed = runWithFallback(primaryTranscribeModel, fallbackTranscribeModel) { model ->
+                val sb = StringBuilder()
+                model.generateContentStream(inputContent).collect { chunk ->
+                    sb.append(chunk.text.orEmpty())
+                }
+                sb.toString()
+            }
+            if (streamed.isNotBlank()) return streamed
+            IllegalStateException("AI returned an empty transcription stream.")
+        } catch (e: CancellationException) {
+            if (e is TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                e
+            } else {
+                throw e
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Streaming structured transcription failed: ${fullErrorText(e)}", e)
+            e
+        }
+
+        val err = firstFailure ?: IllegalStateException("Empty transcription response.")
+        if (isAuthOrAppCheckError(err)) throw err
+
+        // Tier 3: unary non-streaming call on flash-lite (bypasses SSE chunk-parsing UnknownException)
+        if (shouldTryUnaryOrPlainJson(err) || err is TimeoutCancellationException) {
+            val unaryFailure: Exception? = try {
+                val resp = withTimeout(UNARY_RETRY_TIMEOUT_MS) {
+                    fallbackTranscribeModel.generateContent(inputContent)
+                }
+                val txt = resp.text.orEmpty()
+                if (txt.isNotBlank()) return txt
+                IllegalStateException("AI returned an empty unary transcription.")
+            } catch (e: CancellationException) {
+                if (e is TimeoutCancellationException) {
+                    currentCoroutineContext().ensureActive()
+                    e
+                } else {
+                    throw e
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Unary schema transcription failed: ${fullErrorText(e)}", e)
+                e
+            }
+
+            if (unaryFailure != null && isAuthOrAppCheckError(unaryFailure)) throw unaryFailure
+
+            // Tier 4: unary JSON mode WITHOUT responseSchema (in case model/SDK rejected nested schema)
+            if (unaryFailure == null || shouldTryUnaryOrPlainJson(unaryFailure)) {
+                val resp = withTimeout(UNARY_RETRY_TIMEOUT_MS) {
+                    fallbackPlainJsonModel.generateContent(plainJsonContent)
+                }
+                val txt = resp.text.orEmpty()
+                if (txt.isNotBlank()) return txt
+            }
+            throw unaryFailure ?: err
+        }
+
+        throw err
     }
 
     suspend fun transcribeMedia(
@@ -205,7 +326,7 @@ class AiMusicRepository {
             } else {
                 "Transcribe the ENTIRE piece from start to finish with NO artificial time limit (all sections — intro, verse, chorus, bridge, and ending) without truncating early."
             }
-            "LIMITLESS FULL-LENGTH TRANSCRIPTION (1-WEEK TRIAL / PREMIUM): $durHint Produce up to 200 expressive polyphonic notes (RH melody + LH chords/bass) distributed across the complete song timeline so the entire arrangement is represented cleanly without truncation."
+            "LIMITLESS FULL-LENGTH TRANSCRIPTION (1-WEEK TRIAL / PREMIUM): $durHint Produce up to 180 expressive polyphonic notes (RH melody + LH chords/bass) distributed across the complete song timeline so the entire arrangement is represented cleanly without truncation."
         }
 
         val supportedInlineMime = mimeType?.let { DeviceMediaSaver.canonicalizeGeminiMimeType(it) }
@@ -214,7 +335,7 @@ class AiMusicRepository {
             mediaBytes.size <= MAX_INLINE_AUDIO_BYTES &&
             supportedInlineMime != null
 
-        val promptText = buildString {
+        val basePromptText = buildString {
             appendLine("You are an elite conservatory music transcriber, arranger, and theorist.")
             appendLine("Source: $sourceLabel ($sourceType)")
             if (userNotes.isNotBlank()) appendLine("User notes/context: $userNotes")
@@ -236,27 +357,33 @@ class AiMusicRepository {
             }
         }
 
+        val plainJsonPromptText = buildString {
+            appendLine(basePromptText)
+            appendLine("Return ONLY valid raw JSON with keys:")
+            appendLine("""{"title":"string","keySignature":"C Major","timeSignature":"4/4","tempoBpm":112,"genre":"string","durationSeconds":60.0,"instruments":["Grand Piano"],"chords":["C","G"],"practiceTips":["string"],"notes":[{"pitchMidi":60,"startBeat":0.0,"durationBeats":1.0,"velocity":90,"hand":"RH"}]}""")
+        }
+
         val inputContent = content {
             if (canAttachInline && mediaBytes != null && supportedInlineMime != null) {
                 inlineData(mediaBytes, supportedInlineMime)
             }
-            text(promptText)
+            text(basePromptText)
         }
 
-        val jsonText = runWithFallback(primaryTranscribeModel, fallbackTranscribeModel) { model ->
-            val sb = StringBuilder()
-            model.generateContentStream(inputContent).collect { chunk ->
-                sb.append(chunk.text.orEmpty())
+        val plainJsonContent = content {
+            if (canAttachInline && mediaBytes != null && supportedInlineMime != null) {
+                inlineData(mediaBytes, supportedInlineMime)
             }
-            sb.toString()
+            text(plainJsonPromptText)
         }
 
+        val jsonText = generateJsonResilient(inputContent, plainJsonContent)
         if (jsonText.isBlank()) throw IllegalStateException("AI returned an empty transcription.")
 
         val obj = try {
-            JSONObject(stripJsonFences(jsonText))
+            JSONObject(extractJsonObject(jsonText))
         } catch (je: JSONException) {
-            throw IllegalStateException("Transcription response was cut off before finishing. Please try a shorter clip or retry.", je)
+            throw IllegalStateException("Transcription response was incomplete. Please try a shorter clip or retry.", je)
         }
         val rawNotes = obj.optJSONArray("notes") ?: JSONArray()
         val bpm = obj.optLong("tempoBpm", 112L).coerceIn(40L, 240L)
@@ -274,7 +401,7 @@ class AiMusicRepository {
                     startBeat = startBeat,
                     durationBeats = durationBeats,
                     velocity = n.optInt("velocity", 92).coerceIn(40, 127),
-                    hand = if (n.optString("hand") == "LH") "LH" else "RH"
+                    hand = if (n.optString("hand").equals("LH", ignoreCase = true)) "LH" else "RH"
                 )
             )
         }
@@ -335,14 +462,23 @@ class AiMusicRepository {
             Give actionable theory, harmony, fingerings, rhythm counting, and a short practice drill.
             Student question: $question
         """.trimIndent()
-        return runWithFallback(primaryTutorModel, fallbackTutorModel) { model ->
-            val sb = StringBuilder()
-            model.generateContentStream(prompt).collect { chunk ->
-                val d = chunk.text
-                if (!d.isNullOrEmpty()) sb.append(d)
-            }
-            sb.toString()
-        }.ifBlank { throw IllegalStateException("AI professor returned an empty answer.") }
+        return try {
+            runWithFallback(primaryTutorModel, fallbackTutorModel) { model ->
+                val sb = StringBuilder()
+                model.generateContentStream(prompt).collect { chunk ->
+                    val d = chunk.text
+                    if (!d.isNullOrEmpty()) sb.append(d)
+                }
+                sb.toString()
+            }.ifBlank { throw IllegalStateException("AI professor returned an empty answer.") }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (isAuthOrAppCheckError(e)) throw e
+            val resp = withTimeout(UNARY_RETRY_TIMEOUT_MS) { fallbackTutorModel.generateContent(prompt) }
+            resp.text?.takeIf { it.isNotBlank() }
+                ?: throw IllegalStateException("AI professor returned an empty answer.", e)
+        }
     }
 
     suspend fun generateBonusQuiz(
@@ -354,14 +490,22 @@ class AiMusicRepository {
             Create 4 conservatory-level multiple-choice music theory & practical ear/rhythm quiz questions on "$topic" ($genre).
             Write strictly in $languageName. Each question must have exactly 4 distinct options and a clear explanation.
         """.trimIndent()
-        val jsonText = runWithFallback(primaryQuizModel, fallbackQuizModel) { model ->
-            val sb = StringBuilder()
-            model.generateContentStream(prompt).collect { chunk ->
-                sb.append(chunk.text.orEmpty())
+        val jsonText = try {
+            runWithFallback(primaryQuizModel, fallbackQuizModel) { model ->
+                val sb = StringBuilder()
+                model.generateContentStream(prompt).collect { chunk ->
+                    sb.append(chunk.text.orEmpty())
+                }
+                sb.toString()
             }
-            sb.toString()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (isAuthOrAppCheckError(e)) throw e
+            val resp = withTimeout(UNARY_RETRY_TIMEOUT_MS) { fallbackQuizModel.generateContent(prompt) }
+            resp.text.orEmpty()
         }
-        val obj = JSONObject(stripJsonFences(jsonText))
+        val obj = JSONObject(extractJsonObject(jsonText))
         val arr = obj.optJSONArray("questions") ?: return emptyList()
         return (0 until arr.length()).mapNotNull { i ->
             val q = arr.optJSONObject(i) ?: return@mapNotNull null
@@ -376,15 +520,17 @@ class AiMusicRepository {
         }
     }
 
-    private fun stripJsonFences(raw: String): String {
-        val trimmed = raw.trim()
-        if (!trimmed.startsWith("```")) return trimmed
-        return trimmed
+    private fun extractJsonObject(raw: String): String {
+        val cleaned = raw.trim()
             .removePrefix("```json")
             .removePrefix("```JSON")
             .removePrefix("```")
             .removeSuffix("```")
             .trim()
+        if (cleaned.startsWith("{")) return cleaned
+        val start = cleaned.indexOf('{')
+        val end = cleaned.lastIndexOf('}')
+        return if (start >= 0 && end > start) cleaned.substring(start, end + 1) else cleaned
     }
 
     private fun JSONArray?.toStringList(max: Int): List<String> {
@@ -399,33 +545,45 @@ class AiMusicRepository {
 
     companion object {
         fun describeAiFailure(e: Throwable): String {
-            val msg = e.message.orEmpty()
-            val cause = e.cause
-            val causeMsg = cause?.message.orEmpty()
-            val combined = "$msg $causeMsg".lowercase()
+            val chain = mutableListOf<String>()
+            var cur: Throwable? = e
+            var depth = 0
+            while (cur != null && depth < 5) {
+                val msg = cur.message?.trim().orEmpty()
+                val cls = cur.javaClass.simpleName
+                val entry = if (msg.isNotBlank() && !msg.equals("Something unexpected happened.", ignoreCase = true)) {
+                    msg
+                } else {
+                    cls
+                }
+                if (chain.none { it.equals(entry, ignoreCase = true) }) {
+                    chain.add(entry)
+                }
+                cur = cur.cause
+                depth++
+            }
+            val combined = chain.joinToString(" • ").lowercase()
 
             return when {
                 e is TimeoutCancellationException || e is RequestTimeoutException || "timeout" in combined ->
-                    "Upload timed out. Check your connection or try a shorter audio clip (under 8 MB)."
+                    "Transcription timed out. Check your internet connection or try a shorter clip."
                 e is QuotaExceededException || "quota" in combined || "429" in combined ->
                     "AI service is temporarily busy (rate limit). Please wait a moment and try again."
                 e is ResponseStoppedException ->
                     "The song was too dense for one pass. Please try a shorter clip or retry."
-                "app check" in combined || "403" in combined || "attestation" in combined ->
-                    "Security verification (App Check) failed (${causeMsg.ifBlank { "HTTP 403" }}). Ensure you are on the latest installed build."
+                "app check" in combined || "403" in combined || "attestation" in combined || "api key" in combined ->
+                    "Security verification (App Check) failed: ${chain.firstOrNull { !it.equals("UnknownException", true) }.orEmpty().take(120)}"
                 "413" in combined || "payload too large" in combined || "request entity too large" in combined ->
                     "Uploaded media is too large for inline analysis. Try a compressed MP3/M4A file under 8 MB."
-                "mime" in combined || "unsupported" in combined && "format" in combined ->
+                "mime" in combined || ("unsupported" in combined && "format" in combined) ->
                     "Unsupported media format. Convert to MP3, M4A, WAV, or MP4 and try again."
-                cause is IOException || "eof" in combined || "connection reset" in combined || "unable to resolve host" in combined ->
-                    "Network dropped during media upload (${cause?.javaClass?.simpleName ?: "IO"}). Check your internet and retry."
-                e is UnknownException && cause != null -> {
-                    val detail = causeMsg.take(110).ifBlank { cause.javaClass.simpleName }
-                    "Upload analysis failed: $detail"
+                "ioexception" in combined || "eof" in combined || "connection reset" in combined || "unable to resolve host" in combined ->
+                    "Network dropped during transcription (${chain.joinToString(" → ").take(100)}). Check your internet and retry."
+                chain.isNotEmpty() -> {
+                    val useful = chain.filterNot { it.equals("UnknownException", true) }.ifEmpty { chain }
+                    "Transcription error: ${useful.joinToString(" → ").take(160)}"
                 }
-                msg.isNotBlank() && !msg.equals("Something unexpected happened.", ignoreCase = true) -> msg.take(160)
-                causeMsg.isNotBlank() -> "Upload analysis failed: ${causeMsg.take(120)}"
-                else -> "Upload analysis failed (${e.javaClass.simpleName}). Try a smaller MP3/M4A clip and check your connection."
+                else -> "Transcription failed. Check your connection and retry."
             }
         }
     }
